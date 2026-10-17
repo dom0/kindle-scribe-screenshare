@@ -1,0 +1,93 @@
+event2: 5096 packets in 77.2s
+
+== timeline (state changes)
+  t+  0.00  out                                                 x=5701 y=6079 p=1786 d=None
+  t+  0.11  out             touch=0                             x=7624 y=6883 p=0 d=None
+  t+  0.28  out             tool_pen=0                          x=9565 y=6911 p=0 d=71
+  t+ 51.80  pen-hover       tool_pen=1                          x=2063 y=2920 p=0 d=60
+  t+ 54.99  out             tool_pen=0                          x=8816 y=3452 p=0 d=73
+  t+ 57.52  pen-hover       tool_pen=1                          x=161 y=366 p=0 d=31
+  t+ 58.35  out             tool_pen=0                          x=351 y=261 p=0 d=48
+  t+ 62.39  pen-hover       tool_pen=1                          x=474 y=20529 p=0 d=60
+  t+ 63.66  out             tool_pen=0                          x=385 y=20408 p=0 d=72
+  t+ 65.03  pen-hover       tool_pen=1                          x=1768 y=1411 p=0 d=64
+  t+ 65.33  pen-contact     touch=1                             x=1745 y=1720 p=184 d=0
+  t+ 66.82  pen-hover       touch=0                             x=12416 y=1481 p=0 d=0
+  t+ 66.90  out             tool_pen=0                          x=11692 y=1426 p=0 d=72
+  t+ 67.24  pen-hover       tool_pen=1                          x=2188 y=2756 p=0 d=64
+  t+ 67.53  pen-contact     touch=1                             x=1909 y=2688 p=1071 d=0
+  t+ 68.31  pen-hover       touch=0                             x=12190 y=2486 p=0 d=1
+  t+ 68.38  out             tool_pen=0                          x=12004 y=2297 p=0 d=70
+  t+ 70.83  pen-hover       tool_pen=1                          x=2661 y=6398 p=0 d=82
+  t+ 71.34  pen-contact     touch=1                             x=3451 y=7022 p=115 d=0
+  t+ 71.38  pen-hover       touch=0                             x=3509 y=6913 p=0 d=3
+  t+ 71.53  pen-contact     touch=1                             x=3466 y=6758 p=760 d=0
+  t+ 73.15  pen-hover       touch=0                             x=8121 y=7848 p=0 d=0
+  t+ 73.81  pen-contact     touch=1                             x=4009 y=11822 p=816 d=0
+  t+ 74.10  pen-hover       touch=0                             x=6914 y=11549 p=0 d=0
+  t+ 74.12  pen-contact     touch=1                             x=6905 y=11944 p=91 d=0
+  t+ 74.52  pen-hover       touch=0                             x=6387 y=12466 p=0 d=5
+  t+ 74.85  pen-contact     touch=1                             x=8908 y=11438 p=105 d=0
+  t+ 76.05  pen-hover       touch=0                             x=7407 y=14470 p=0 d=1
+  t+ 76.14  out             tool_pen=0                          x=8527 y=14359 p=0 d=78
+  t+ 76.43  pen-hover       tool_pen=1                          x=1368 y=14359 p=0 d=82
+  t+ 76.73  pen-contact     touch=1                             x=2060 y=14345 p=682 d=0
+  t+ 77.05  pen-hover       touch=0                             x=8974 y=13785 p=0 d=2
+  t+ 77.18  out             tool_pen=0                          x=8916 y=13571 p=0 d=69
+
+== rate and interval per mode
+  out                105 pkts  median  2.78 ms (~ 360/s)  p95  3.29 ms  max  336.4 ms
+  pen-contact       2208 pkts  median  2.78 ms (~ 360/s)  p95  2.82 ms  max   13.9 ms
+  pen-hover         2777 pkts  median  2.78 ms (~ 360/s)  p95  2.85 ms  max   45.8 ms
+
+== axis ranges observed
+  x         min    129  max  12419
+  y         min    196  max  20529
+  pressure  min      0  max   4095
+  distance  min      0  max     96
+  tilt_x    min  -2300  max   4700
+  tilt_y    min   1300  max   5500
+
+== pressure in contact: p5 754  p50 2315  p95 4095  max 4095
+== distance while hovering: min 0  p50 41  max 96
+
+== extreme positions (corners), pen units -> approx screen px
+  top-left     x=   136 y=   205  ->  (    16,     25)  pen-hover
+  bottom-right x= 11099 y= 14626  ->  (  1337,   1762)  pen-contact
+  top-right    x= 12394 y=  1414  ->  (  1493,    170)  pen-hover
+  bottom-left  x=   366 y= 20460  ->  (    44,   2465)  pen-hover
+stylus_btn: 0 press(es)
+stylus_btn2: 0 press(es)
+tool_rubber: 0 press(es)
+
+== event4 (stylus-custom): 30 events
+  t+  0.28 type=1 code=320 value=0
+  t+  0.28 type=0 code=0 value=0
+  t+ 51.80 type=1 code=320 value=1
+  t+ 51.80 type=0 code=0 value=0
+  t+ 54.99 type=1 code=320 value=0
+  t+ 54.99 type=0 code=0 value=0
+  t+ 57.52 type=1 code=320 value=1
+  t+ 57.52 type=0 code=0 value=0
+  t+ 58.35 type=1 code=320 value=0
+  t+ 58.35 type=0 code=0 value=0
+  t+ 62.39 type=1 code=320 value=1
+  t+ 62.39 type=0 code=0 value=0
+  t+ 63.66 type=1 code=320 value=0
+  t+ 63.66 type=0 code=0 value=0
+  t+ 65.03 type=1 code=320 value=1
+  t+ 65.03 type=0 code=0 value=0
+  t+ 66.90 type=1 code=320 value=0
+  t+ 66.90 type=0 code=0 value=0
+  t+ 67.24 type=1 code=320 value=1
+  t+ 67.24 type=0 code=0 value=0
+  t+ 68.38 type=1 code=320 value=0
+  t+ 68.38 type=0 code=0 value=0
+  t+ 70.83 type=1 code=320 value=1
+  t+ 70.83 type=0 code=0 value=0
+  t+ 76.14 type=1 code=320 value=0
+  t+ 76.14 type=0 code=0 value=0
+  t+ 76.43 type=1 code=320 value=1
+  t+ 76.43 type=0 code=0 value=0
+  t+ 77.18 type=1 code=320 value=0
+  t+ 77.18 type=0 code=0 value=0

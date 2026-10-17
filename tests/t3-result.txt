@@ -1,0 +1,22 @@
+== cpu
+processor	: 0
+2
+== cpufreq
+1702000
+ondemand
+== mounts (exec?)
+tmpfs on /var type tmpfs (rw,relatime,size=65536k)
+fsp on /mnt/us type fuse.fsp (rw,nosuid,nodev,noatime,user_id=0,group_id=0,allow_other)
+== full frame (4.43 MiB per read)
+full frame, 20 passes (#1)       0.96s    92.2 MB/s    48.000 ms/read  (20 reads)
+full frame, 20 passes (#2)       0.96s    92.2 MB/s    48.000 ms/read  (20 reads)
+full frame, 20 passes (#3)       0.96s    92.2 MB/s    48.000 ms/read  (20 reads)
+== band-sized reads (contiguous rows)
+256 rows (468 KiB)               0.82s   100.3 MB/s     4.556 ms/read  (180 reads)
+128 rows (234 KiB)               0.85s   102.2 MB/s     2.237 ms/read  (380 reads)
+64 rows (117 KiB)                0.86s   101.0 MB/s     1.132 ms/read  (760 reads)
+== small reads (syscall overhead)
+1 row (1872 B)                   0.58s    76.3 MB/s     0.023 ms/read  (24800 reads)
+256 B                            0.18s    73.8 MB/s     0.003 ms/read  (54405 reads)
+== load while idle
+0.28 0.23 0.20 1/1292 17616

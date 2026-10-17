@@ -1,0 +1,165 @@
+# Kindle Scribe → PC: mirroring dello schermo per lavagna in call
+
+*Report di valutazione e decisioni — 17 ottobre 2026 (aggiornato a fine giornata con setup e test T1–T4 sul dispositivo)*
+
+Legenda: **[fonte]** = informazione verificata su fonte esterna (link in fondo) · **[misurato]** = verificato con un test sul dispositivo (dati in `tests/`) · **[ipotesi]** = valutazione/inferenza non verificata.
+
+---
+
+## 1. Obiettivo
+
+Usare la **Kindle Scribe (1ª gen, 2022)** come sostituto di Xournal++ + tavoletta Wacom:
+
+- si scrive sul Kindle con l'**app Notebook nativa** → il file resta salvato sul Kindle (sync e condivisione Amazon invariati);
+- il PC Linux **mostra in tempo reale lo schermo del Kindle** (direzione Kindle → PC, come scrcpy) in una **finestra di un'app nativa**: la si guarda in locale e in call si condivide quella finestra come qualsiasi altra.
+
+Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare il desktop del PC sul Kindle; webcam virtuale; privacy automatica (es. pausa quando si esce dal quaderno); impedire lo standby del Kindle; reti diverse dalla LAN/WiFi di casa.
+
+## 2. Stato del dispositivo e prerequisiti
+
+### Accesso al dispositivo
+- Il Kindle ha già una shell root; come ottenerla esula da questo progetto e non è documentato qui.
+- Testato sul firmware **5.19.3**.
+- Preferenza dell'utente: **niente elementi extra in libreria** oltre al minimo indispensabile.
+- Accesso SSH via **WiFi**, porta **2022**, utente `root`, autenticazione a **chiave** **[misurato]**. Il server SSH va avviato a mano dopo ogni riavvio.
+- Indirizzo del Kindle via DHCP (può cambiare). In standby il Kindle spegne il WiFi; il server SSH usato ha un'opzione per restare raggiungibile, che costa batteria: l'utente l'ha attivata.
+
+### Ambiente PC
+- Linux, desktop Wayland/COSMIC; Docker disponibile senza sudo.
+- **Vincolo**: nessun file fuori dalla cartella del progetto (niente rustup/cargo globali per il lato Kindle).
+
+## 3. Decisioni prese
+
+| # | Decisione | Motivazione |
+|---|-----------|-------------|
+| D1 | Direzione **Kindle → PC** (non PC → Kindle) | Il caso d'uso è mostrare in call ciò che si scrive sul Kindle |
+| D2 | Si usa l'**app Notebook nativa**, nessuna app di disegno custom | File salvato e condivisibile nativamente; zero lavoro sull'UI di disegno |
+| D3 | Cattura via **framebuffer** (`/dev/fb0`) — **confermata da T2** | I tratti compaiono nel framebuffer mentre si scrive **[misurato]** |
+| D4 | **Scansione a tile guidata dalla penna** | Non dipende da hook o internals Amazon; T3 conferma che la scansione completa ad alta frequenza costerebbe troppo |
+| D5 | ~~Uscita a 30 fps costanti~~ → il viewer **ridisegna quando arrivano aggiornamenti**; target di aggiornamento della zona penna **30 Hz** | Con una finestra nativa non serve un flusso a fps costante: è l'app di call a campionare la finestra |
+| D6 | Sviluppo **PC-first** con un "Kindle finto" | Protocollo e viewer sviluppabili senza dispositivo |
+| D7 | **Uscita PC = finestra di un'app nativa con canvas** (niente `v4l2loopback`) | Si vede in locale e si condivide come finestra standard; una dipendenza di sistema in meno |
+| D8 | **Demone Kindle in Rust**, compilato in **Docker** | Immagine ufficiale `rust:1.99-slim` + target `armv7-unknown-linux-musleabihf` (binario statico) + linker `rust-lld`; script `./build-kindle.sh`; cache di Cargo in `.cache/cargo/` del progetto. Verificato: binario ARM statico funzionante sul Kindle **[misurato]** |
+| D9 | **Il demone lo avvia e lo ferma il client PC via SSH** | Nessun elemento in più in libreria oltre al server SSH |
+| D10 | **Il flusso passa dentro la connessione SSH**: il client lancia il demone con `ssh … kindle-daemon` e comunica via stdin/stdout; niente porta TCP aperta sul Kindle *(scelta del builder)* | Cifrato e autenticato senza lavoro in più; chiudendo il client il demone termina da solo; il traffico delle tile è piccolo, il costo di cifratura sul Kindle è trascurabile **[ipotesi]** |
+| D11 | **Nessuna funzione privacy automatica**: si condivide sempre tutto il framebuffer | Scelta dell'utente; evita di dipendere dagli internals Amazon per sapere quale app è in primo piano |
+| D12 | **Il Kindle può andare in standby**; il demone **non** blocca lo standby (niente wake lock) | Scelta dell'utente. Il client deve riconnettersi da solo al risveglio |
+| D13 | **Supporto alla rotazione** dello schermo (in genere si scrive in verticale) | Scelta dell'utente: utile. Il demone rileva la rotazione e la comunica; il viewer si adegua. Richiede il test T6 |
+| D14 | Uso **solo su LAN/WiFi** fidata (casa); niente reti ospiti/aziendali | Scelta dell'utente: il WiFi basta, USB networking (O7) resta opzionale |
+| D15 | Il viewer è una **finestra normale** del desktop; la si condivide in Meet (o altro) come qualsiasi finestra | Scelta dell'utente: il modo di condivisione è ininfluente |
+
+## 4. Architettura (fase 1)
+
+```
+┌────────────────── Kindle (root) ──────────────────┐      ┌──────────────── PC Linux ────────────────┐
+│                                                   │      │                                          │
+│  /dev/input/stylus ──► posizione penna            │      │  ricezione tile ──► frame locale         │
+│  (anche sospesa) + prossimità + contatto          │      │         │                                │
+│         │                                         │      │         ▼                                │
+│         ▼                                         │ TCP  │  finestra nativa (canvas)                │
+│  scheduler scansione:                             │ ───► │   rotazione, ritaglio, pausa/privacy     │
+│   • finestra attorno alla penna @ 30 Hz           │ WiFi │         │                                │
+│   • frame completo @ 1–2 Hz                       │ lz4  │         ▼                                │
+│         │                                         │      │  condivisione finestra nella call        │
+│         ▼                                         │      │                                          │
+│  /dev/fb0 ──copia in RAM──► hash tile ──► tile    │      │  avvio/arresto demone via SSH            │
+│                                   cambiate        │ ◄─── │                                          │
+└───────────────────────────────────────────────────┘      └──────────────────────────────────────────┘
+```
+
+### Demone Kindle
+- Rust, binario statico ARM (D8).
+- **Penna**: leggere `/dev/input/stylus` (oggi `event2`, "WacomDigitizer"; usare sempre il link, il numero cambia tra dispositivi) **in sola lettura, senza `EVIOCGRAB`**: il Notebook riceve comunque gli eventi **[misurato]**.
+  - 360 pacchetti/s regolari sia a contatto sia sospesa; con la penna sospesa arrivano già X/Y e distanza (0–~100) **[misurato]** → lo scheduler può preparare la finestra prima del contatto.
+  - `BTN_TOOL_PEN` = penna in prossimità → segnale di presenza (passaggio a scansione lenta quando assente).
+  - Coordinate penna ≈ pixel schermo × 8,3, stesso orientamento, origine in alto a sinistra **[misurato]**; i massimi esatti vanno letti con `EVIOCGABS` all'avvio.
+  - Pressione 0–4095; tilt presente; penna base senza tasto/gomma (il kernel li dichiara, servono per la Premium Pen).
+  - `event4` "stylus-custom" (virtuale) ripete solo prossimità dentro/fuori: da ignorare.
+- **Framebuffer**: driver `hwtcon_v2`, **1860×2480** visibili, **stride 1872**, 8 bpp grigio (**0 = nero, 255 = bianco**), area virtuale 1872×4960 di cui si usa solo la prima metà (`pan` sempre 0,0) **[misurato]**. Rileggere `pan` a ogni scansione completa per sicurezza **[ipotesi]**.
+  - **Copiare sempre in RAM prima di elaborare**: copia a blocchi ~86–100 MB/s, ma lettura a parole direttamente sul framebuffer ~15 MB/s (memoria non in cache) **[misurato]**.
+  - Costi misurati: frame completo 44 ms (`read()`) / 52 ms (copia da `mmap`); finestra 256×256 0,77 ms, 128×128 0,18 ms, 64×64 0,06 ms (copia da `mmap` riga per riga, più veloce di `pread` per riga).
+- Griglia di tile (64×64 o 128×128, da tarare); hash veloce (xxhash) sulla copia in RAM; invio delle sole tile cambiate.
+- Scheduler:
+  - penna in prossimità/contatto → scansione a 30 Hz della zona attorno all'ultima posizione (+ margine);
+  - sempre → scansione completa a 1–2 Hz (cambi pagina, menu, gomma ampia);
+  - penna assente da N secondi → solo scansione lenta (risparmio batteria).
+- **Rotazione** (D13): rilevarla (es. `/sys/class/graphics/fb0/rotate`, oggi `3` in verticale, e/o geometria del framebuffer) e comunicarla al client; adeguare la mappatura penna → schermo. Come cambiano layout del framebuffer e coordinate penna in orizzontale va misurato (T6).
+- **Standby** (D12): non impedirlo. Il demone deve sopravvivere a standby/risveglio o essere riavviato dal client; al risveglio va inviato un keyframe.
+- Trasporto: stdin/stdout del demone dentro la sessione SSH, su **WiFi** (D10).
+
+### Client PC
+- App nativa con finestra/canvas, finestra normale del desktop (D7, D15); ricostruisce il frame dalle tile; segue la rotazione comunicata dal demone (D13); ritaglio dei bordi UI.
+- **Pausa manuale** (congela l'ultimo frame): opzionale, bassa priorità *(scelta del builder: era nel report iniziale; nessun automatismo, D11)*.
+- Avvia il demone sul Kindle via SSH all'apertura e ci parla via stdin/stdout (D10); chiudendo il client il demone termina (D9).
+- **Riconnessione automatica** quando il Kindle torna dallo standby o la rete cade (D12); mostra lo stato "disconnesso" senza chiudersi.
+
+### Protocollo (bozza)
+- Handshake: risoluzione, stride, bpp, dimensione tile, range assi penna.
+- Messaggio tile: `{seq, x, y, w, h, codec, payload}` con payload lz4 (o zstd livello basso).
+- Canale eventi penna (opzionale): `{t, x, y, pressure, state}` — utile per un cursore/indicatore penna nel viewer e per O4.
+- Keyframe completo su richiesta del client (riconnessione).
+
+## 5. Opzioni tracciate per fasi successive
+
+- **O1 — XDamage**: ricevere i rettangoli modificati da X11 invece di scansionare. Contro: il percorso a bassa latenza dei tratti potrebbe scavalcare X **[ipotesi]**.
+- **O2 — Hook sugli ioctl di refresh e-ink** (`LD_PRELOAD` o kprobe/ftrace): ogni aggiornamento visibile ne passa uno con il rettangolo **[ipotesi]**. Richiede T5 (`strace` compilato per ARM). Fragile agli aggiornamenti.
+- **O3 — Overlay tratto da eventi penna**: **non necessario**, T2 mostra che il framebuffer si aggiorna durante il tratto.
+- **O4 — Kindle come tavoletta per il PC (`uinput`)**: stesso canale eventi penna (360 Hz, pressione, tilt disponibili). Riferimento: emberpad **[fonte]**.
+- **O5 — App di disegno custom sul Kindle** con formato aperto: solo se il formato Notebook diventa un problema.
+- **O6 — Mirroring PC → Kindle**: scartato (limiti dell'e-ink).
+- **O7 — USB networking**: latenza/batteria potenzialmente migliori del WiFi; oggi non disponibile (vedi §2).
+
+## 6. Rischi e incognite
+
+| ID | Rischio / incognita | Stato |
+|----|---------------------|-------|
+| R1 | Tratti nel framebuffer solo a fine segno | **Escluso** da T2 |
+| R2 | Framebuffer non in cache → letture lente | **Confermato ma gestibile**: copia a blocchi in RAM, mai elaborare in place (T3) |
+| R3 | Consumo batteria (scansione + WiFi) | Da misurare in fase 1 |
+| R4 | Un aggiornamento firmware potrebbe togliere l'accesso root o cambiare framebuffer e input | Aperto: testato solo sul firmware 5.19.3 |
+| R5 | Formato notebook proprietario | Accettato (D2) |
+| R6 | WiFi spento in standby → connessione persa durante la call | Accettato (D12): riconnessione automatica nel client; "keep reachable" attivo |
+| R7 | IP del Kindle via DHCP che cambia | Prenotazione sul router, oppure IP configurabile nel client |
+| R10 | In orizzontale framebuffer e/o coordinate penna potrebbero cambiare orientamento | Da misurare con T6 prima di implementare D13 |
+| R8 | Il server SSH sul Kindle è software di terzi, non testato dal suo autore sullo Scribe | Funziona sul nostro dispositivo; da tenere d'occhio |
+| R9 | Ritardo tratto → framebuffer misurato solo con granularità ~0,2 s | Da misurare con il demone (timestamp evento penna vs tile cambiata) |
+
+## 7. Risultati dei test sul dispositivo
+
+| Test | Esito | Dati |
+|------|-------|------|
+| **T1** — parametri framebuffer e input | Vedi §4 (fb `hwtcon_v2` 1860×2480, stride 1872, 8 bpp; penna `event2`, touch `event3`, `stylus-custom` `event4`) | — |
+| **T2** — tratti nel framebuffer? | **Sì, in tempo reale**: 40 catture in 8 s, l'inchiostro arriva fino alla posizione della penna in ogni cattura; nulla di nuovo a penna sollevata | `tests/t2-*` |
+| **T3** — velocità di lettura | `read()` 100 MB/s, copia da `mmap` 86 MB/s, lettura in place 15 MB/s, RAM 592 MB/s | `tests/t3-*` |
+| **T4** — eventi penna | 360 Hz, hover con posizione e distanza, pressione 0–4095, tilt, scala ~8,3 | `tests/t4-*` |
+| **T5** — chi aggiorna lo schermo | **Rinviato** (serve solo per O2) | — |
+| **T6** — rotazione | **Da fare**: con il quaderno in orizzontale, rileggere i parametri del framebuffer (`rotate`, geometria), catturare un frame e registrare la penna ai 4 angoli | — |
+| **T7** — scala penna esatta | **Da fare**: leggere i range degli assi con `EVIOCGABS` (in T4 l'asse X non è arrivato al bordo destro) | — |
+
+## 8. Roadmap
+
+1. **Fase 0 (PC, senza Kindle):** "Kindle finto" che genera frame/tile di test → protocollo → viewer in finestra nativa.
+2. **Fase 1:** ~~accesso SSH~~ ✔ · ~~test T1–T4~~ ✔ → T6/T7 → demone con scansione guidata dalla penna, avviato dal client via SSH, con rotazione e riconnessione dopo standby.
+3. **Fase 2:** tuning (dimensione tile, compressione, frequenze, batteria).
+4. **Fase 3:** valutazione O1/O2 come ottimizzazione (con T5), eventuale O4/O7.
+
+## 9. Decisioni aperte
+
+- **Toolkit del viewer** (in Rust: es. winit + softbuffer/pixels, egui/eframe, iced, gtk4-rs).
+- **Linguaggio del client PC**: proposta Rust, in un workspace Cargo con `kindle-daemon`, `pc-client` e un crate `protocol` condiviso; il client si compila nativamente sul PC.
+- Dimensione tile e codec (lz4 vs zstd) — lasciati al builder, da tarare.
+- Gestione dell'IP del Kindle (fisso da router vs configurazione nel client) — lasciata al builder.
+
+## Struttura del progetto (oggi)
+
+- `docs/report.md` — questo documento
+- `build-kindle.sh`, `docker/Dockerfile` — build per il Kindle in Docker
+- `tests/` — script, dati e risultati dei test T2–T4 e del benchmark `mmap` (`tests/t3-mmap/`)
+
+---
+
+## Fonti
+
+- FBInk + xdamage: https://www.mobileread.com/forums/showthread.php?p=3902531
+- Refresh tramite ioctl specifici: https://git.blob42.xyz/Archives/koreader/raw/commit/01224e5f495a7b09e536dec3b43c5a94d9da2912/doc/Porting.md
+- emberpad (Kindle Scribe come drawing pad per Linux): https://codeberg.org/wgrav/emberpad

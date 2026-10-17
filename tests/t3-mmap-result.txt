@@ -1,0 +1,20 @@
+fb0: 1860x2480 visible, stride 1872, 4960 virtual rows, frame 4642560 B
+
+== full frame
+RAM -> RAM copy (baseline)                   0.374s    592.1 MB/s     7.478 ms/op
+RAM scan, sum u64 (baseline)                 0.243s    910.8 MB/s     4.861 ms/op
+read() into RAM                              0.885s    100.1 MB/s    44.248 ms/op
+mmap copy into RAM                           1.032s     85.8 MB/s    51.595 ms/op
+mmap scan in place, sum u64                  5.915s     15.0 MB/s   295.747 ms/op
+
+== 256x256 window (65536 B)
+mmap copy, row by row                        1.538s     81.3 MB/s     0.769 ms/op
+pread, one call per row                      1.902s     65.7 MB/s     0.951 ms/op
+
+== 128x128 window (16384 B)
+mmap copy, row by row                        0.367s     85.2 MB/s     0.183 ms/op
+pread, one call per row                      0.574s     54.5 MB/s     0.287 ms/op
+
+== 64x64 window (4096 B)
+mmap copy, row by row                        0.124s     63.1 MB/s     0.062 ms/op
+pread, one call per row                      0.197s     39.7 MB/s     0.098 ms/op
