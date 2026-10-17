@@ -4,8 +4,9 @@ const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 const SYN_REPORT: u16 = 0;
-const BTN_TOOL_PEN: u16 = 320;
-const BTN_TOUCH: u16 = 330;
+const SYN_DROPPED: u16 = 3;
+pub const BTN_TOOL_PEN: u16 = 320;
+pub const BTN_TOUCH: u16 = 330;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
 
@@ -54,37 +55,84 @@ pub struct PenState {
 
 type RawBox = ((i32, i32), (i32, i32));
 
+/// Values seen in the current packet, applied at its `SYN_REPORT`.
+#[derive(Clone, Copy, Debug, Default)]
+struct Packet {
+    tool: bool,
+    touching: bool,
+    raw: (i32, i32),
+}
+
 /// Applies events packet by packet (at each `SYN_REPORT`) and remembers the
-/// box of positions seen while the pen was near.
+/// box of positions seen while the pen was near. After `SYN_DROPPED` the
+/// kernel lost events: the rest of that packet is discarded and the owner
+/// must re-read the device state (`take_resync`, then `seed`).
 pub struct PenTracker {
     state: PenState,
-    pending: PenState,
+    pending: Packet,
+    applied: Packet,
     raw_box: Option<RawBox>,
+    discarding: bool,
+    resync: bool,
 }
 
 impl PenTracker {
     pub fn new() -> PenTracker {
-        PenTracker { state: PenState::default(), pending: PenState::default(), raw_box: None }
+        PenTracker {
+            state: PenState::default(),
+            pending: Packet::default(),
+            applied: Packet::default(),
+            raw_box: None,
+            discarding: false,
+            resync: false,
+        }
     }
 
     pub fn feed(&mut self, ev: InputEvent) {
+        if self.discarding {
+            if (ev.kind, ev.code) == (EV_SYN, SYN_REPORT) {
+                self.discarding = false;
+                self.resync = true;
+                self.pending = self.applied;
+            }
+            return;
+        }
         match (ev.kind, ev.code) {
             (EV_ABS, ABS_X) => self.pending.raw.0 = ev.value,
             (EV_ABS, ABS_Y) => self.pending.raw.1 = ev.value,
-            (EV_KEY, BTN_TOOL_PEN) => self.pending.near = ev.value != 0,
+            (EV_KEY, BTN_TOOL_PEN) => self.pending.tool = ev.value != 0,
             (EV_KEY, BTN_TOUCH) => self.pending.touching = ev.value != 0,
-            (EV_SYN, SYN_REPORT) => {
-                self.state = self.pending;
-                if self.state.near {
-                    let (x, y) = self.state.raw;
-                    self.raw_box = Some(match self.raw_box {
-                        Some(((x0, y0), (x1, y1))) => ((x0.min(x), y0.min(y)), (x1.max(x), y1.max(y))),
-                        None => ((x, y), (x, y)),
-                    });
-                }
-            }
+            (EV_SYN, SYN_DROPPED) => self.discarding = true,
+            (EV_SYN, SYN_REPORT) => self.apply(self.pending),
             _ => {}
         }
+    }
+
+    fn apply(&mut self, packet: Packet) {
+        self.applied = packet;
+        self.pending = packet;
+        // A touching pen is near even if its proximity event was lost.
+        self.state = PenState { near: packet.tool || packet.touching, touching: packet.touching, raw: packet.raw };
+        if self.state.near {
+            let (x, y) = self.state.raw;
+            self.raw_box = Some(match self.raw_box {
+                Some(((x0, y0), (x1, y1))) => ((x0.min(x), y0.min(y)), (x1.max(x), y1.max(y))),
+                None => ((x, y), (x, y)),
+            });
+        }
+    }
+
+    /// Sets the state read from the device (at start, after `SYN_DROPPED`):
+    /// the kernel does not replay key states to a new reader.
+    pub fn seed(&mut self, state: PenState) {
+        self.discarding = false;
+        self.resync = false;
+        self.apply(Packet { tool: state.near, touching: state.touching, raw: state.raw });
+    }
+
+    /// True once after events were dropped: the state must be re-read.
+    pub fn take_resync(&mut self) -> bool {
+        std::mem::take(&mut self.resync)
     }
 
     pub fn state(&self) -> PenState {
@@ -146,6 +194,33 @@ mod tests {
         feed(&mut t, &[FAR, ev(3, 0, 1000), ev(3, 1, 2000), SYN]);
         assert_eq!(t.take_raw_box(), None);
         assert!(!t.state().near);
+    }
+
+    #[test]
+    fn syn_dropped_discards_until_report_and_requests_resync() {
+        let mut t = PenTracker::new();
+        feed(&mut t, &[NEAR, ev(3, 0, 1000), ev(3, 1, 2000), SYN]);
+        t.take_raw_box();
+        feed(&mut t, &[ev(0, 3, 0), ev(3, 0, 9000), FAR, SYN]);
+        assert_eq!(t.state(), PenState { near: true, touching: false, raw: (1000, 2000) });
+        assert_eq!(t.take_raw_box(), None);
+        assert!(t.take_resync());
+        assert!(!t.take_resync());
+    }
+
+    #[test]
+    fn seed_sets_state_and_starts_the_box() {
+        let mut t = PenTracker::new();
+        t.seed(PenState { near: true, touching: false, raw: (300, 400) });
+        assert_eq!(t.state(), PenState { near: true, touching: false, raw: (300, 400) });
+        assert_eq!(t.take_raw_box(), Some(((300, 400), (300, 400))));
+    }
+
+    #[test]
+    fn touch_implies_near() {
+        let mut t = PenTracker::new();
+        feed(&mut t, &[ev(1, 330, 1), ev(3, 0, 10), ev(3, 1, 20), SYN]);
+        assert!(t.state().near && t.state().touching);
     }
 
     #[test]

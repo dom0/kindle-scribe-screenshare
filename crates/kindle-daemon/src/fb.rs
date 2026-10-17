@@ -105,6 +105,11 @@ impl FbDevice {
         copy_rect(src, &self.geometry, dst, rect);
     }
 
+    /// The geometry as the driver reports it now, without remapping.
+    pub fn current(&self) -> io::Result<FbGeometry> {
+        self.read_geometry()
+    }
+
     fn read_geometry(&self) -> io::Result<FbGeometry> {
         let mut info = VarScreenInfo([0; 40]);
         // SAFETY: FBIOGET_VSCREENINFO fills one fb_var_screeninfo.

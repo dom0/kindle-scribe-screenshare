@@ -15,9 +15,10 @@ const PORTRAIT: FbGeometry = FbGeometry { width: 1860, height: 2480, stride: 187
 const LANDSCAPE: FbGeometry = FbGeometry { width: 2480, height: 1860, stride: 2480, yoffset: 0, virtual_height: 1860, rotate: 2 };
 const RANGES: PenRanges = PenRanges { max_x: 15624, max_y: 20832 };
 
-/// In-RAM framebuffer; switches to `next` geometry at refresh number `switch_at`.
+/// In-RAM framebuffer; switches to `next` geometry at refresh number
+/// `switch_at`, or whenever a test writes `geo`.
 struct FakeScreen {
-    geo: FbGeometry,
+    geo: Arc<Mutex<FbGeometry>>,
     buf: Arc<Mutex<Vec<u8>>>,
     refreshes: usize,
     switch_at: Option<(usize, FbGeometry)>,
@@ -25,7 +26,7 @@ struct FakeScreen {
 
 impl FakeScreen {
     fn new(buf: Arc<Mutex<Vec<u8>>>) -> FakeScreen {
-        FakeScreen { geo: PORTRAIT, buf, refreshes: 0, switch_at: None }
+        FakeScreen { geo: Arc::new(Mutex::new(PORTRAIT)), buf, refreshes: 0, switch_at: None }
     }
 }
 
@@ -39,33 +40,37 @@ impl Screen for FakeScreen {
         if let Some((at, next)) = self.switch_at
             && self.refreshes >= at
         {
-            self.geo = next;
+            *self.geo.lock().unwrap() = next;
         }
-        Ok(self.geo)
+        Ok(*self.geo.lock().unwrap())
+    }
+
+    fn current(&mut self) -> io::Result<FbGeometry> {
+        Ok(*self.geo.lock().unwrap())
     }
 
     fn copy_into(&self, dst: &mut Frame, rect: Rect) {
-        copy_rect(&self.buf.lock().unwrap(), &self.geo, dst, rect);
+        copy_rect(&self.buf.lock().unwrap(), &self.geo.lock().unwrap(), dst, rect);
     }
 }
 
-/// Delivers `events` (and runs `on_trigger`) on drain number `at`.
+type Action = Box<dyn FnOnce()>;
+
+/// On drain number N, feeds the scripted events and runs the action.
 struct FakePen {
     drains: usize,
-    at: usize,
-    events: Vec<InputEvent>,
-    on_trigger: Option<Box<dyn FnOnce()>>,
+    script: Vec<(usize, Vec<InputEvent>, Option<Action>)>,
 }
 
 impl FakePen {
     fn silent() -> FakePen {
-        FakePen { drains: 0, at: usize::MAX, events: Vec::new(), on_trigger: None }
+        FakePen { drains: 0, script: Vec::new() }
     }
 }
 
 impl PenInput for FakePen {
     fn wait(&mut self, timeout: Duration) -> io::Result<()> {
-        if self.drains + 1 != self.at {
+        if !self.script.iter().any(|(at, _, _)| *at == self.drains + 1) {
             std::thread::sleep(timeout);
         }
         Ok(())
@@ -73,16 +78,28 @@ impl PenInput for FakePen {
 
     fn drain(&mut self, tracker: &mut PenTracker) -> io::Result<()> {
         self.drains += 1;
-        if self.drains == self.at {
-            for e in self.events.drain(..) {
-                tracker.feed(e);
-            }
-            if let Some(f) = self.on_trigger.take() {
-                f();
+        let now = self.drains;
+        for (at, events, action) in self.script.iter_mut() {
+            if *at == now {
+                for e in events.drain(..) {
+                    tracker.feed(e);
+                }
+                if let Some(f) = action.take() {
+                    f();
+                }
             }
         }
         Ok(())
     }
+}
+
+fn pen_near_at(x: i32, y: i32) -> Vec<InputEvent> {
+    vec![
+        InputEvent { kind: 1, code: 320, value: 1 },
+        InputEvent { kind: 3, code: 0, value: x },
+        InputEvent { kind: 3, code: 1, value: y },
+        InputEvent { kind: 0, code: 0, value: 0 },
+    ]
 }
 
 fn commands(closed: bool) -> Commands {
@@ -159,18 +176,15 @@ fn pen_movement_sends_only_window_tiles() {
     };
     let mut pen = FakePen {
         drains: 0,
-        at: 2,
-        events: vec![
-            InputEvent { kind: 1, code: 320, value: 1 },
-            InputEvent { kind: 3, code: 0, value: 4200 },
-            InputEvent { kind: 3, code: 1, value: 5040 },
-            InputEvent { kind: 0, code: 0, value: 0 },
-        ],
-        on_trigger: Some(Box::new(move || {
-            let mut b = pen_buf.lock().unwrap();
-            b[610 * 1872 + 510] = 0;
-            b[2000 * 1872 + 1500] = 0;
-        })),
+        script: vec![(
+            2,
+            pen_near_at(4200, 5040),
+            Some(Box::new(move || {
+                let mut b = pen_buf.lock().unwrap();
+                b[610 * 1872 + 510] = 0;
+                b[2000 * 1872 + 1500] = 0;
+            })),
+        )],
     };
     let mut out = Vec::new();
     run_daemon(&mut FakeScreen::new(screen_buf), &mut pen, &mut out, &commands(false), &config(sched, 3)).unwrap();
@@ -226,4 +240,32 @@ fn heartbeat_at_least_every_second() {
         let gap = pair[1] - pair[0];
         assert!(gap <= Duration::from_millis(1100), "gap {gap:?}");
     }
+}
+
+#[test]
+fn rotation_while_active_forces_full_before_any_window() {
+    let screen = FakeScreen::new(white_buffer());
+    let geo = Arc::clone(&screen.geo);
+    let sched = SchedulerConfig {
+        full_interval_idle: Duration::from_secs(10),
+        full_interval_active: Duration::from_secs(10),
+        ..Default::default()
+    };
+    let mut pen = FakePen {
+        drains: 0,
+        script: vec![
+            (2, pen_near_at(4200, 5040), None),
+            (3, Vec::new(), Some(Box::new(move || *geo.lock().unwrap() = LANDSCAPE))),
+        ],
+    };
+    let mut screen = screen;
+    let mut out = Vec::new();
+    run_daemon(&mut screen, &mut pen, &mut out, &commands(false), &config(sched, 3)).unwrap();
+    let msgs = decode(&out);
+    let ends: Vec<usize> =
+        msgs.iter().enumerate().filter(|(_, m)| matches!(m, Message::FrameEnd { .. })).map(|(i, _)| i).collect();
+    assert_eq!(ends.len(), 3);
+    let third = &msgs[ends[1] + 1..ends[2]];
+    assert_eq!(third.first(), Some(&Message::Geometry { width: 2480, height: 1860, rotation: Rotation::R0 }), "{:?}", &third[..third.len().min(2)]);
+    assert_eq!(tile_area(third), 2480 * 1860);
 }

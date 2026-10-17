@@ -14,7 +14,10 @@ use crate::pen::PenTracker;
 use crate::scheduler::{Plan, Scheduler, SchedulerConfig};
 
 pub trait Screen {
+    /// Re-reads the geometry and remaps memory if needed.
     fn refresh(&mut self) -> io::Result<FbGeometry>;
+    /// Cheap read of the current geometry (no remap), checked every tick.
+    fn current(&mut self) -> io::Result<FbGeometry>;
     fn copy_into(&self, dst: &mut Frame, rect: Rect);
 }
 
@@ -70,7 +73,13 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
         let pen_rect = tracker
             .take_raw_box()
             .map(|(min, max)| raw_box_to_rect(min, max, cfg.ranges, geo.rotate, geo.width, geo.height));
-        let plan = scheduler.plan(now, tracker.state().near, pen_rect, session.needs_full(), geo.width, geo.height);
+        // A rotation changes size and stride: never copy a window with the
+        // old geometry, go straight to a full capture with the new one.
+        let rotated = screen.current().map_or(true, |g| {
+            (g.width, g.height, g.stride, g.rotate) != (geo.width, geo.height, geo.stride, geo.rotate)
+        });
+        let need_full = session.needs_full() || rotated;
+        let plan = scheduler.plan(now, tracker.state().near, pen_rect, need_full, geo.width, geo.height);
         match plan {
             Plan::Full => {
                 let fresh = screen.refresh()?;

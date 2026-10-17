@@ -35,6 +35,7 @@ fn run(args: Args) -> io::Result<()> {
     if args.probe {
         println!("geometry: {:?}", screen.geometry());
         println!("pen ranges: max_x {} max_y {}", ranges.max_x, ranges.max_y);
+        println!("pen state: {:?}", pen.query_state()?);
         return Ok(());
     }
     let commands = sender::spawn_command_reader(io::stdin());
