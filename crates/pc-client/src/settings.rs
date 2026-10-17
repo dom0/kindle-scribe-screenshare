@@ -124,16 +124,19 @@ pub fn settings_contents(ui: &mut egui::Ui, form: &mut SettingsForm, home: Optio
     let buttons = egui::Panel::bottom("settings_buttons")
         .show(ui, |ui| {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.button("Salva").clicked() {
+            // Dialog style, bottom right: «Annulla  Salva».
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let save = ui.button("Salva");
+                let cancel = ui.button("Annulla");
+                if save.clicked() {
                     action = FormAction::Save;
                 }
-                if ui.button("Annulla").clicked() {
+                if cancel.clicked() {
                     action = FormAction::Cancel;
                 }
+                save.rect.union(cancel.rect)
             })
-            .response
-            .rect
+            .inner
         })
         .inner;
     egui::CentralPanel::default().show(ui, |ui| {
@@ -281,6 +284,22 @@ pub(crate) mod tests {
         assert!(child.class == egui::ViewportClass::Deferred, "settings window drawn inside the main window's frame");
         close_child(&ctx, settings_viewport_id(), &child);
         assert_eq!(window.lock().unwrap().action, FormAction::Cancel);
+    }
+
+    #[test]
+    fn settings_buttons_sit_bottom_right() {
+        let mut form = SettingsForm::from_config(None);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 360.0));
+        let mut buttons = egui::Rect::NOTHING;
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| buttons = settings_contents(ui, &mut form, None).1);
+            output.textures_delta.clear();
+        }
+        assert!(buttons.is_positive(), "buttons not laid out: {buttons:?}");
+        assert!(screen.max.x - buttons.max.x <= 16.0, "Salva/Annulla not at the right edge: {buttons:?}");
+        assert!(screen.max.y - buttons.max.y <= 16.0, "Salva/Annulla not at the bottom: {buttons:?}");
     }
 
     #[test]
