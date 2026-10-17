@@ -29,7 +29,7 @@ fn key_part(line: &str) -> String {
 fn reads_the_pub_next_to_the_identity() {
     let dir = tmp("next");
     let pubkey = keygen(&dir.join("k"));
-    assert_eq!(public_key(Some(&dir.join("k")), &dir).unwrap(), pubkey.trim());
+    assert_eq!(public_key(&dir.join("k")).unwrap(), pubkey.trim());
 }
 
 #[test]
@@ -37,20 +37,12 @@ fn derives_the_pub_when_missing() {
     let dir = tmp("derive");
     let pubkey = keygen(&dir.join("k"));
     std::fs::remove_file(dir.join("k.pub")).unwrap();
-    let derived = public_key(Some(&dir.join("k")), &dir).unwrap();
+    let derived = public_key(&dir.join("k")).unwrap();
     assert_eq!(key_part(&derived), key_part(&pubkey));
 }
 
 #[test]
-fn falls_back_to_standard_names_in_home() {
-    let home = tmp("home");
-    std::fs::create_dir_all(home.join(".ssh")).unwrap();
-    let pubkey = keygen(&home.join(".ssh/id_ed25519"));
-    assert_eq!(public_key(None, &home).unwrap(), pubkey.trim());
-}
-
-#[test]
 fn reports_when_nothing_is_found() {
-    let home = tmp("empty");
-    assert_eq!(public_key(None, &home).unwrap_err(), "nessuna chiave pubblica trovata");
+    let dir = tmp("missing");
+    assert_eq!(public_key(&dir.join("k")).unwrap_err(), "nessuna chiave pubblica trovata");
 }

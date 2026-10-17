@@ -42,7 +42,7 @@ Oggi il viewer si lancia da terminale con opzioni lunghe (`--kindle root@… --i
 - **Indirizzo** del Kindle (host o IP, es. `192.168.1.161`) — obbligatorio.
 - **Porta** (predefinita `2022`) — numero 1–65535.
 - **Chiave privata** (facoltativo, percorso di file): vuoto ⇒ ssh usa agent e chiavi standard.
-- **Chiave pubblica**: casella in **sola lettura** con la chiave pubblica e un pulsante **Copia** (negli appunti), da incollare a mano in `usbnetlite/etc/dropbear/authorized_keys` sul Kindle *(richiesta dell'utente)*. Se è indicata una chiave privata ⇒ il suo `.pub` (o, se manca, l'output di `ssh-keygen -y -f`); se il campo è vuoto ⇒ il primo esistente fra `~/.ssh/id_ed25519.pub`, `~/.ssh/id_ecdsa.pub`, `~/.ssh/id_rsa.pub`; altrimenti il testo «nessuna chiave pubblica trovata» *(scelta di design)*.
+- **Chiave pubblica**: casella in **sola lettura** con la chiave pubblica e un pulsante **Copia** (negli appunti), da incollare a mano in `usbnetlite/etc/dropbear/authorized_keys` sul Kindle *(richiesta dell'utente)*. È il `.pub` della chiave privata indicata (o, se manca, l'output di `ssh-keygen -y -f`), altrimenti il testo «nessuna chiave pubblica trovata». Con il campo «Chiave privata» vuoto il blocco è nascosto: ssh usa l'agent, e non si sa quale chiave il Kindle accetti *(deciso con l'utente alla prova, 17 ottobre)*.
 - **Salva** / **Annulla**. Salva valida i campi (messaggio accanto al campo errato), scrive la configurazione e, se si era connessi o in connessione, si ricollega con i nuovi valori.
 - L'utente ssh resta `root` (non esposto) *(scelta di design)*.
 

@@ -12,7 +12,8 @@ pub struct SettingsForm {
     pub port: String,
     pub identity: String,
     pub errors: FieldErrors,
-    pub public_key: Result<String, String>,
+    /// Public key of the private key field; `None` (block hidden) when empty.
+    pub public_key: Option<Result<String, String>>,
     /// Last connection or settings-file error, shown as «Ultimo errore».
     pub last_error: Option<String>,
     /// Started with `--kindle` or `-- COMMAND`: changes apply next start.
@@ -26,7 +27,7 @@ impl SettingsForm {
             port: cfg.map_or(DEFAULT_PORT, |c| c.port).to_string(),
             identity: cfg.and_then(|c| c.identity.as_ref()).map(|p| p.display().to_string()).unwrap_or_default(),
             errors: FieldErrors::default(),
-            public_key: Err(String::new()),
+            public_key: None,
             last_error: None,
             cli_note: false,
         }
@@ -44,15 +45,14 @@ impl SettingsForm {
         form
     }
 
-    /// Re-reads the public key matching the key field (or the default keys).
+    /// Re-reads the public key matching the key field.
     pub fn refresh_public_key(&mut self, home: &Path) {
         let identity = self.identity.trim();
-        let identity = match identity.strip_prefix("~/") {
-            Some(rest) => Some(home.join(rest)),
+        self.public_key = match identity.strip_prefix("~/") {
+            Some(rest) => Some(public_key(&home.join(rest))),
             None if identity.is_empty() => None,
-            None => Some(identity.into()),
+            None => Some(public_key(Path::new(identity))),
         };
-        self.public_key = public_key(identity.as_deref(), home);
     }
 
     /// The config to save, or `None` with `errors` filled in.
@@ -133,17 +133,19 @@ fn form_fields(ui: &mut egui::Ui, form: &mut SettingsForm, home: Option<&Path>) 
             form.refresh_public_key(home);
         }
     });
-    ui.add_space(8.0);
-    ui.label("Chiave pubblica (da copiare in usbnetlite/etc/dropbear/authorized_keys sul Kindle)");
-    let mut shown = match &form.public_key {
-        Ok(key) => key.clone(),
-        Err(e) => e.clone(),
-    };
-    ui.add(egui::TextEdit::multiline(&mut shown).desired_rows(3).desired_width(f32::INFINITY).interactive(false));
-    if let Ok(key) = &form.public_key
-        && ui.button("Copia").clicked()
-    {
-        ui.ctx().copy_text(key.clone());
+    if let Some(public_key) = &form.public_key {
+        ui.add_space(8.0);
+        ui.label("Chiave pubblica (da copiare in usbnetlite/etc/dropbear/authorized_keys sul Kindle)");
+        let mut shown = match public_key {
+            Ok(key) => key.clone(),
+            Err(e) => e.clone(),
+        };
+        ui.add(egui::TextEdit::multiline(&mut shown).desired_rows(3).desired_width(f32::INFINITY).interactive(false));
+        if let Ok(key) = public_key
+            && ui.button("Copia").clicked()
+        {
+            ui.ctx().copy_text(key.clone());
+        }
     }
     if let Some(error) = &form.last_error {
         ui.add_space(8.0);
@@ -183,7 +185,7 @@ mod tests {
     #[test]
     fn save_stays_visible_with_a_long_error_and_key() {
         let mut form = SettingsForm::from_config(None);
-        form.public_key = Ok(format!("ssh-rsa {} dmt@pc", "A".repeat(700)));
+        form.public_key = Some(Ok(format!("ssh-rsa {} dmt@pc", "A".repeat(700))));
         form.last_error = Some(
             "impostazioni non valide in /home/dmt/.config/kindle-screenshare/config.toml: TOML parse error at line 1, column 6\n  |\n1 | host = 192.168.1.161\n  |      ^\ninvalid string\nexpected `\"`, `'`"
                 .into(),
@@ -198,6 +200,21 @@ mod tests {
         }
         assert!(buttons.is_positive(), "buttons not laid out: {buttons:?}");
         assert!(buttons.max.y <= screen.max.y, "Salva/Annulla below the window: {buttons:?}");
+    }
+
+    #[test]
+    fn public_key_is_hidden_without_a_private_key() {
+        let home = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/unit-tmp/no-identity");
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::write(home.join(".ssh/id_rsa.pub"), "ssh-rsa AAAA other@host\n").unwrap();
+        std::fs::write(home.join(".ssh/kindle.pub"), "ssh-ed25519 AAAA dmt@pc\n").unwrap();
+        let mut form = SettingsForm::from_config(None);
+        form.refresh_public_key(&home);
+        assert_eq!(form.public_key, None);
+        form.identity = "~/.ssh/kindle".into();
+        form.refresh_public_key(&home);
+        assert_eq!(form.public_key, Some(Ok("ssh-ed25519 AAAA dmt@pc".into())));
     }
 
     #[test]

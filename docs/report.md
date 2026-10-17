@@ -174,7 +174,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 
 1. Sul Kindle: avviare il server SSH (dopo ogni riavvio).
 2. Sul PC: `make` (compila viewer e demone), poi `sudo make install`; oppure `make installer` e, su ogni macchina Void, `sudo ./dist/kindle-screenshare-<versione>-x86_64.run` (`--uninstall` per rimuovere).
-3. Avviare **Kindle Scribe** dal menu delle applicazioni. Al primo avvio si apre **Kindle → Impostazioni**: indirizzo (es. `192.168.1.161`), porta (2022), chiave privata facoltativa; la chiave pubblica mostrata va copiata in `usbnetlite/etc/dropbear/authorized_keys` sul Kindle.
+3. Avviare **Kindle Scribe** dal menu delle applicazioni. Al primo avvio si apre **Kindle → Impostazioni**: indirizzo (es. `192.168.1.161`), porta (2022), chiave privata facoltativa (vuota ⇒ agent ssh); se è indicata, sotto compare la sua chiave pubblica, da copiare in `usbnetlite/etc/dropbear/authorized_keys` sul Kindle.
 4. In call: condividere la finestra **Kindle Scribe**; **F11** per lo schermo intero del solo canvas.
 5. Sviluppo: `./target/release/pc-client -- ./target/release/fake-kindle` (Kindle finto) o `--kindle root@<ip>`.
 
