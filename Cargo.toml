@@ -7,3 +7,6 @@ exclude = ["tests/t3-mmap", "tests/t7-absinfo"]
 edition = "2024"
 version = "0.1.0"
 publish = false
+
+[profile.release]
+strip = true

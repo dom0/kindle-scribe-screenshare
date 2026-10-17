@@ -49,7 +49,8 @@ impl Scheduler {
         Scheduler { cfg, last_full: None, last_pen: None, last_rect: None }
     }
 
-    fn active(&self, now: Instant) -> bool {
+    /// The pen is near, or was near or moving less than `active_hold` ago.
+    pub fn is_active(&self, now: Instant) -> bool {
         self.last_pen.is_some_and(|t| now.saturating_duration_since(t) < self.cfg.active_hold)
     }
 
@@ -66,7 +67,7 @@ impl Scheduler {
         if pen_near || pen_rect.is_some() {
             self.last_pen = Some(now);
         }
-        let active = self.active(now);
+        let active = self.is_active(now);
         let mut window = None;
         if !active {
             self.last_rect = None;
@@ -91,7 +92,7 @@ impl Scheduler {
 
     /// When to plan again if no pen event arrives first.
     pub fn next_deadline(&self, now: Instant) -> Instant {
-        if self.active(now) {
+        if self.is_active(now) {
             now + self.cfg.active_interval
         } else {
             self.last_full.map_or(now, |t| t + self.cfg.full_interval_idle)

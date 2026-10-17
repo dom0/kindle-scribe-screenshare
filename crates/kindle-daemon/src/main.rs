@@ -1,1 +1,56 @@
-fn main() {}
+//! Kindle Scribe screen sender: speaks the viewer protocol on stdout and
+//! reads client commands on stdin. Started by the PC client over ssh.
+
+use std::io::{self, BufWriter};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::Parser;
+use kindle_daemon::daemon::{DaemonConfig, run_daemon};
+use kindle_daemon::device::EvdevPen;
+use kindle_daemon::fb::FbDevice;
+use kindle_daemon::scheduler::SchedulerConfig;
+
+#[derive(Parser)]
+#[command(about = "Kindle Scribe screen sender: speaks the viewer protocol on stdout")]
+struct Args {
+    #[arg(long, default_value_t = 64)]
+    tile: usize,
+    /// Exit after this many sends (tests).
+    #[arg(long)]
+    max_frames: Option<u64>,
+    #[arg(long, default_value = "/dev/fb0")]
+    fb: PathBuf,
+    #[arg(long, default_value = "/dev/input/stylus")]
+    pen: PathBuf,
+    /// Print the framebuffer geometry and pen ranges, then exit.
+    #[arg(long)]
+    probe: bool,
+}
+
+fn run(args: Args) -> io::Result<()> {
+    let mut screen = FbDevice::open(&args.fb)?;
+    let mut pen = EvdevPen::open(&args.pen)?;
+    let ranges = pen.ranges()?;
+    if args.probe {
+        println!("geometry: {:?}", screen.geometry());
+        println!("pen ranges: max_x {} max_y {}", ranges.max_x, ranges.max_y);
+        return Ok(());
+    }
+    let commands = sender::spawn_command_reader(io::stdin());
+    let out = BufWriter::new(io::stdout().lock());
+    let cfg = DaemonConfig { tile: args.tile, sched: SchedulerConfig::default(), ranges, max_frames: args.max_frames };
+    run_daemon(&mut screen, &mut pen, out, &commands, &cfg)
+}
+
+fn main() -> ExitCode {
+    match run(Args::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
+        // The client went away: a normal way for a session to end.
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("kindle-daemon: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
