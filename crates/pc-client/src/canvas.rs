@@ -104,7 +104,7 @@ impl Canvas {
             Message::Pen { x, y, phase } => {
                 self.pointer = (*phase == PenPhase::Hover).then(|| Pointer { x: *x, y: *y, at: Instant::now() });
             }
-            Message::Hello { .. } | Message::FrameEnd { .. } | Message::RequestKeyframe => {}
+            Message::Hello { .. } | Message::FrameEnd { .. } | Message::RequestKeyframe | Message::Ping => {}
         }
         Ok(())
     }

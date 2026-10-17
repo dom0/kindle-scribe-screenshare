@@ -50,6 +50,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 | D16 | **Il client copia il demone in `/tmp` del Kindle a ogni avvio** (via ssh) e poi lo esegue | Scelta dell'utente: niente di permanente sul Kindle (`/tmp` è in RAM), gira sempre l'ultima versione; costo ~1 s all'avvio |
 | D17 | **Puntatore laser**: con la penna vicina ma non a contatto, il viewer mostra un puntino rosso (#E53935, 9 px, bordo bianco) dove si trova la penna; sparisce al contatto, allontanando la penna, dopo 500 ms senza aggiornamenti o se il Kindle è disconnesso; sempre attivo | Scelta dell'utente, come il cursore della Wacom in Xournal++. Il demone invia la posizione a ogni ciclo (~30 Hz) con il nuovo messaggio `Pen` (protocollo v2) |
 | D18 | **Sentinella dopo un tocco**: il demone legge anche `/dev/input/touch` (sola lettura); dopo un tocco campiona 1 riga su 16 ogni 20 ms per 2 s e al primo cambiamento fa una scansione completa, più un'altra 200 ms dopo | Scelta dell'utente invece di scansioni complete ravvicinate (≈15% contro ≈60% di un core durante lo scorrimento); misurata con T8 |
+| D19 | **Keepalive**: il client manda `Ping` al demone a ogni `FrameEnd` (al massimo 1/s, protocollo v3); il demone esce da solo dopo **10 s** senza messaggi dal client, con un thread separato che scatta anche se un invio è bloccato | Evita demoni che scansionano per nessuno quando il PC sparisce senza chiudere la connessione. Verificato sul Kindle: senza ping esce in 10,6 s; con il client vero resta vivo; chiudendo il client esce |
 
 ## 4. Architettura (fase 1)
 
@@ -151,7 +152,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 
 1. **Fase 0 (PC, senza Kindle):** "Kindle finto" che genera frame/tile di test → protocollo → viewer in finestra nativa.
 2. **Fase 1:** ~~accesso SSH~~ ✔ · ~~test T1–T4~~ ✔ · ~~T6/T6b/T7~~ ✔ · ~~demone con scansione guidata dalla penna, avviato dal client via SSH, con rotazione e riconnessione~~ ✔ (17/10/2026).
-3. **Fase 2:** tuning (dimensione tile, compressione, frequenze, batteria); ~~cambio pagina più rapido~~ ✔ (D18); punti minori rimandati in Fase 0.
+3. **Fase 2:** tuning (dimensione tile, compressione, frequenze, batteria); ~~cambio pagina più rapido~~ ✔ (D18); ~~keepalive client → demone~~ ✔ (D19); punti minori rimandati in Fase 0.
 4. **Fase 3:** valutazione O1/O2 come ottimizzazione (con T5), eventuale O4/O7.
 
 ## 9. Decisioni aperte

@@ -211,3 +211,24 @@ fn attempts_keep_growing_when_daemon_dies_after_hello() {
     let runs = std::fs::read_to_string(&counter).map(|s| s.lines().count()).unwrap_or(0);
     assert!(runs <= 3, "{runs} runs in 2.5 s: the backoff restarted at every Hello");
 }
+
+#[test]
+fn client_pings_the_daemon_while_frames_arrive() {
+    let path = fixture("pings.bin", &first_frame(), &[]);
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pings-from-client.bin");
+    let _ = std::fs::remove_file(&out);
+    let state = shared();
+    let timeouts = Timeouts { hello: Duration::from_secs(2), stall: Duration::from_millis(300) };
+    let script = format!("cat '{}'; cat > '{}'", path.display(), out.display());
+    let conn = spawn_with(sh(script), Arc::clone(&state), Box::new(|| {}), timeouts);
+    assert!(wait_for(&state, Duration::from_secs(3), disconnected));
+    drop(conn);
+    let mut cursor = std::io::Cursor::new(std::fs::read(&out).unwrap());
+    let mut pings = 0;
+    while let Ok(m) = protocol::read_message(&mut cursor) {
+        if m == Message::Ping {
+            pings += 1;
+        }
+    }
+    assert_eq!(pings, 1, "one FrameEnd → one ping");
+}

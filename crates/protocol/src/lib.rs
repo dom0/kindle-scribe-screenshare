@@ -7,8 +7,8 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
-/// 2: adds `Pen` (laser pointer).
-pub const VERSION: u16 = 2;
+/// 2: adds `Pen` (laser pointer). 3: adds `Ping` (client keepalive).
+pub const VERSION: u16 = 3;
 pub const MAX_MESSAGE_LEN: u32 = 16 * 1024 * 1024;
 
 const TYPE_HELLO: u8 = 0x01;
@@ -17,6 +17,7 @@ const TYPE_TILE: u8 = 0x03;
 const TYPE_FRAME_END: u8 = 0x04;
 const TYPE_PEN: u8 = 0x05;
 const TYPE_REQUEST_KEYFRAME: u8 = 0x10;
+const TYPE_PING: u8 = 0x11;
 
 const CODEC_RAW: u8 = 0;
 const CODEC_LZ4: u8 = 1;
@@ -88,6 +89,8 @@ pub enum Message {
     RequestKeyframe,
     /// Pen position in screen pixels (laser pointer while hovering).
     Pen { x: u16, y: u16, phase: PenPhase },
+    /// Client → daemon: "still here"; a daemon that hears nothing quits.
+    Ping,
 }
 
 #[derive(Debug)]
@@ -166,6 +169,7 @@ pub fn write_message<W: Write>(w: &mut W, msg: &Message) -> io::Result<()> {
             TYPE_FRAME_END
         }
         Message::RequestKeyframe => TYPE_REQUEST_KEYFRAME,
+        Message::Ping => TYPE_PING,
         Message::Pen { x, y, phase } => {
             body.extend(x.to_le_bytes());
             body.extend(y.to_le_bytes());
@@ -238,6 +242,7 @@ pub fn read_message<R: Read>(r: &mut R) -> Result<Message, ProtocolError> {
         }
         TYPE_FRAME_END => Message::FrameEnd { seq: body.u32()? },
         TYPE_REQUEST_KEYFRAME => Message::RequestKeyframe,
+        TYPE_PING => Message::Ping,
         TYPE_PEN => Message::Pen {
             x: body.u16()?,
             y: body.u16()?,
@@ -319,6 +324,7 @@ mod tests {
             Message::Pen { x: 500, y: 600, phase: PenPhase::Hover },
             Message::Pen { x: 0, y: 0, phase: PenPhase::Far },
             Message::Pen { x: 2479, y: 1859, phase: PenPhase::Touching },
+            Message::Ping,
         ];
         for msg in msgs {
             assert_eq!(decode(&encode(&msg)).unwrap(), msg);
