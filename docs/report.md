@@ -118,7 +118,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 
 | ID | Rischio / incognita | Stato |
 |----|---------------------|-------|
-| R1 | Tratti nel framebuffer solo a fine segno | **Escluso** da T2 |
+| R1 | Tratti nel framebuffer solo a fine segno | **Escluso nel Notebook** (T2); **presente nei PDF** (Fase 1): candidata O3 |
 | R2 | Framebuffer non in cache → letture lente | **Confermato ma gestibile**: copia a blocchi in RAM, mai elaborare in place (T3) |
 | R3 | Consumo batteria (scansione + WiFi) | Da misurare in fase 1 |
 | R4 | Un aggiornamento firmware potrebbe togliere l'accesso root o cambiare framebuffer e input | Aperto: testato solo sul firmware 5.19.3 |
@@ -141,12 +141,13 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 | **T6** — rotazione nei quaderni | **Fatto**: solo verticale dritto/capovolto, niente orizzontale. Capovolto → `rotate` 3→1, framebuffer ancora dritto, coordinate penna ruotate di 180° | `tests/t6-*` |
 | **T7** — scala penna esatta | **Fatto**: X 0–15624, Y 0–20832 (8,4 px), pressione 0–4095, distanza 0–255, tilt ±9000; touch e `stylus-custom` in pixel schermo | `tests/t7-*` |
 | **T6b** — orizzontale (PDF) | **Fatto**: `rotate` 2, framebuffer 2480×1860 stride 2480 dritto; penna con assi scambiati `(Ymax−Y, X)/8,4` (3 angoli su 4 registrati) | `tests/t6b-*`, `tests/t6-data/landscape-fbinfo.txt` |
+| **Fase 1 end-to-end** (17/10) | **Funziona**: scrittura, gomma, evidenziatore e rotazioni in tempo reale nel Notebook; PDF in orizzontale con tratti al posto giusto; `kindle-daemon` al 2–8% di CPU mentre si scrive (14 MB), dropbear ~0% (D10 confermata); cambio pagina visibile in ~1,5–2 s; modalità aereo → "disconnesso" e riconnessione automatica; chiudendo il viewer il demone esce. Nei **PDF** il tratto arriva nel framebuffer a fine segno (R1 solo nei PDF) | uso via waypipe dal portatile |
 
 ## 8. Roadmap
 
 1. **Fase 0 (PC, senza Kindle):** "Kindle finto" che genera frame/tile di test → protocollo → viewer in finestra nativa.
-2. **Fase 1:** ~~accesso SSH~~ ✔ · ~~test T1–T4~~ ✔ → T6/T7 → demone con scansione guidata dalla penna, avviato dal client via SSH, con rotazione e riconnessione dopo standby.
-3. **Fase 2:** tuning (dimensione tile, compressione, frequenze, batteria).
+2. **Fase 1:** ~~accesso SSH~~ ✔ · ~~test T1–T4~~ ✔ · ~~T6/T6b/T7~~ ✔ · ~~demone con scansione guidata dalla penna, avviato dal client via SSH, con rotazione e riconnessione~~ ✔ (17/10/2026).
+3. **Fase 2:** tuning (dimensione tile, compressione, frequenze, batteria); cambio pagina più rapido (es. scansioni complete ravvicinate per ~2 s dopo un evento del touch); **O3 per i PDF** (anteprima del tratto dagli eventi penna, perché lì il framebuffer si aggiorna a fine segno); punti minori rimandati in Fase 0.
 4. **Fase 3:** valutazione O1/O2 come ottimizzazione (con T5), eventuale O4/O7.
 
 ## 9. Decisioni aperte
@@ -169,3 +170,12 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 - FBInk + xdamage: https://www.mobileread.com/forums/showthread.php?p=3902531
 - Refresh tramite ioctl specifici: https://git.blob42.xyz/Archives/koreader/raw/commit/01224e5f495a7b09e536dec3b43c5a94d9da2912/doc/Porting.md
 - emberpad (Kindle Scribe come drawing pad per Linux): https://codeberg.org/wgrav/emberpad
+
+
+## Come si usa (Fase 1)
+
+1. Sul Kindle: avviare il server SSH (dopo ogni riavvio).
+2. Compilare: `./build-kindle.sh --release -p kindle-daemon` e `./cargo.sh build --release -p pc-client`.
+3. Avviare dal PC: `./target/release/pc-client --kindle root@192.168.1.161 --identity ~/.ssh/id_ed225519`.
+4. Da un altro computer via waypipe: `waypipe ssh dmt@<PC> 'sh -c "cd ~/Progetti/kindle-scribe-screenshare && ./target/release/pc-client --kindle root@192.168.1.161 --identity ~/.ssh/id_ed225519"'`.
+5. In call: condividere la finestra **Kindle Scribe**.
