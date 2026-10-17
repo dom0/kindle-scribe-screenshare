@@ -24,22 +24,22 @@ build:
 # $(call install_tree,ROOT): lay out the installed files under ROOT.
 define install_tree
 	@test -x $(VIEWER) && test -f $(DAEMON) || { echo "manca il build: esegui prima 'make'" >&2; exit 1; }
-	install -D -m 755 $(VIEWER) $(1)/bin/kindle-screenshare
-	install -D -m 755 $(DAEMON) $(1)/share/kindle-screenshare/kindle-daemon
-	install -D -m 644 packaging/kindle-screenshare.desktop $(1)/share/applications/kindle-screenshare.desktop
-	install -D -m 644 packaging/kindle-screenshare.svg $(1)/share/icons/hicolor/scalable/apps/kindle-screenshare.svg
+	install -D -m 755 $(VIEWER) "$(1)/bin/kindle-screenshare"
+	install -D -m 755 $(DAEMON) "$(1)/share/kindle-screenshare/kindle-daemon"
+	install -D -m 644 packaging/kindle-screenshare.desktop "$(1)/share/applications/kindle-screenshare.desktop"
+	install -D -m 644 packaging/kindle-screenshare.svg "$(1)/share/icons/hicolor/scalable/apps/kindle-screenshare.svg"
 endef
 
 install:
 	$(call install_tree,$(DESTDIR)$(PREFIX))
-	-@command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t -f $(DESTDIR)$(PREFIX)/share/icons/hicolor 2>/dev/null
-	-@command -v update-desktop-database >/dev/null && update-desktop-database -q $(DESTDIR)$(PREFIX)/share/applications 2>/dev/null
+	-@command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t -f "$(DESTDIR)$(PREFIX)/share/icons/hicolor" 2>/dev/null
+	-@command -v update-desktop-database >/dev/null && update-desktop-database -q "$(DESTDIR)$(PREFIX)/share/applications" 2>/dev/null
 
 uninstall:
-	rm -f $(DESTDIR)$(PREFIX)/bin/kindle-screenshare
-	rm -f $(DESTDIR)$(PREFIX)/share/applications/kindle-screenshare.desktop
-	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kindle-screenshare.svg
-	rm -rf $(DESTDIR)$(PREFIX)/share/kindle-screenshare
+	rm -f "$(DESTDIR)$(PREFIX)/bin/kindle-screenshare"
+	rm -f "$(DESTDIR)$(PREFIX)/share/applications/kindle-screenshare.desktop"
+	rm -f "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kindle-screenshare.svg"
+	rm -rf "$(DESTDIR)$(PREFIX)/share/kindle-screenshare"
 
 installer:
 	rm -rf $(STAGE)

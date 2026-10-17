@@ -43,7 +43,7 @@ fn corrupt_config_is_an_error_not_a_panic() {
 
 #[test]
 fn validate_rejects_bad_fields() {
-    for host in ["", "a b"] {
+    for host in ["", "a b", "root@192.168.1.161"] {
         let e = validate(host, "2022", "", None).unwrap_err();
         assert!(e.host.is_some() && e.port.is_none(), "host {host:?}");
     }
@@ -58,4 +58,14 @@ fn validate_expands_tilde_and_empty_identity() {
     let cfg = validate(" 192.168.1.161 ", "2022", "~/.ssh/k", Some(Path::new("/h"))).unwrap();
     assert_eq!(cfg, Config { host: "192.168.1.161".into(), port: 2022, identity: Some("/h/.ssh/k".into()) });
     assert_eq!(validate("kindle", "22", "  ", None).unwrap().identity, None);
+}
+
+#[test]
+fn invalid_values_in_file_are_an_error() {
+    let dir = tmp("invalid-values");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.toml"), "host = \"\"\nport = 0\n").unwrap();
+    assert!(load(&dir).is_err());
+    std::fs::write(dir.join("config.toml"), "host = \"kindle\"\nport = 2022\nidentity = \"\"\n").unwrap();
+    assert_eq!(load(&dir).unwrap(), Some(Config { host: "kindle".into(), port: 2022, identity: None }));
 }

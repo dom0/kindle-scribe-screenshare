@@ -209,7 +209,8 @@ fn collect_stderr(stderr: ChildStderr, shared: &Mutex<Shared>) -> String {
     while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
         let decoded = String::from_utf8_lossy(&line).trim_end().to_string();
         eprintln!("{decoded}");
-        if !decoded.trim().is_empty() {
+        // accept-new's note on the first connection is not an error.
+        if !decoded.trim().is_empty() && !decoded.starts_with("Warning: Permanently added") {
             shared.lock().unwrap().last_error = Some(decoded.clone());
             text.push_str(&decoded);
             text.push('\n');
@@ -260,6 +261,8 @@ fn read_loop(
     }
     activity.touch();
     activity.hello.store(true, Ordering::SeqCst);
+    // Connected: an error from an earlier attempt is history now.
+    shared.lock().unwrap().last_error = None;
     set_status(shared, Status::Connected, notify);
     let mut last_keyframe_request: Option<Instant> = None;
     let mut last_ping: Option<Instant> = None;

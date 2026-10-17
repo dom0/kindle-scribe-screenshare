@@ -243,3 +243,27 @@ fn ssh_like_failure_is_explained() {
     let last = state.lock().unwrap().last_error.clone().unwrap_or_default();
     assert!(last.contains("Connection refused"), "last_error: {last:?}");
 }
+
+#[test]
+fn known_hosts_warning_is_not_an_error() {
+    let path = fixture("warning.bin", &first_frame(), &[]);
+    let state = shared();
+    let script = format!(
+        "echo \"Warning: Permanently added '[1.2.3.4]:2022' (ED25519) to the list of known hosts.\" >&2; cat '{}'",
+        path.display()
+    );
+    let _conn = spawn(sh(script), Arc::clone(&state), Box::new(|| {}));
+    assert!(wait_for(&state, Duration::from_secs(3), disconnected));
+    assert_eq!(state.lock().unwrap().last_error, None);
+}
+
+#[test]
+fn stale_error_is_cleared_when_a_session_connects() {
+    let path = fixture("clears.bin", &first_frame(), &[]);
+    let state = shared();
+    state.lock().unwrap().last_error = Some("old: Permission denied".into());
+    let script = format!("cat '{}'; sleep 30", path.display());
+    let _conn = spawn(sh(script), Arc::clone(&state), Box::new(|| {}));
+    assert!(wait_for(&state, Duration::from_secs(3), |s| matches!(s.status, Status::Connected)));
+    assert!(wait_for(&state, Duration::from_secs(1), |s| s.last_error.is_none()), "stale error kept");
+}

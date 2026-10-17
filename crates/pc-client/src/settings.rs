@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use eframe::egui::{self, Color32};
+
 use crate::config::{Config, DEFAULT_PORT, FieldErrors, validate};
 use crate::keys::public_key;
 
@@ -30,6 +32,18 @@ impl SettingsForm {
         }
     }
 
+    /// The form for whatever `config::load` returned; a load error is shown
+    /// as «Ultimo errore» before older connection errors.
+    pub fn for_loaded(loaded: Result<Option<Config>, String>, error: Option<String>, last_error: Option<String>) -> SettingsForm {
+        let (saved, load_error) = match loaded {
+            Ok(saved) => (saved, None),
+            Err(e) => (None, Some(e)),
+        };
+        let mut form = SettingsForm::from_config(saved.as_ref());
+        form.last_error = error.or(load_error).or(last_error);
+        form
+    }
+
     /// Re-reads the public key matching the key field (or the default keys).
     pub fn refresh_public_key(&mut self, home: &Path) {
         let identity = self.identity.trim();
@@ -56,6 +70,88 @@ impl SettingsForm {
     }
 }
 
+/// What the settings window asked for this frame.
+pub enum FormAction {
+    None,
+    Save,
+    Cancel,
+}
+
+/// The settings window's contents; also returns where the Save/Annulla row
+/// ended up, so a test can check it stays on screen.
+pub fn settings_contents(ui: &mut egui::Ui, form: &mut SettingsForm, home: Option<&Path>) -> (FormAction, egui::Rect) {
+    let mut action = FormAction::None;
+    // Buttons first, in a bottom panel, so a long key or error cannot push
+    // them out of the window; the rest scrolls.
+    let buttons = egui::Panel::bottom("settings_buttons")
+        .show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.button("Salva").clicked() {
+                    action = FormAction::Save;
+                }
+                if ui.button("Annulla").clicked() {
+                    action = FormAction::Cancel;
+                }
+            })
+            .response
+            .rect
+        })
+        .inner;
+    egui::CentralPanel::default().show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| form_fields(ui, form, home));
+    });
+    (action, buttons)
+}
+
+fn form_fields(ui: &mut egui::Ui, form: &mut SettingsForm, home: Option<&Path>) {
+    ui.heading("Connessione al Kindle");
+    if form.cli_note {
+        ui.label("avviato da riga di comando: le modifiche valgono dal prossimo avvio");
+    }
+    egui::Grid::new("settings_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+        ui.label("Indirizzo");
+        ui.text_edit_singleline(&mut form.host);
+        ui.end_row();
+        if let Some(e) = &form.errors.host {
+            ui.label("");
+            ui.colored_label(Color32::LIGHT_RED, e);
+            ui.end_row();
+        }
+        ui.label("Porta");
+        ui.text_edit_singleline(&mut form.port);
+        ui.end_row();
+        if let Some(e) = &form.errors.port {
+            ui.label("");
+            ui.colored_label(Color32::LIGHT_RED, e);
+            ui.end_row();
+        }
+        ui.label("Chiave privata");
+        let changed = ui.text_edit_singleline(&mut form.identity).on_hover_text("vuoto: agent e chiavi standard di ssh").changed();
+        ui.end_row();
+        if changed && let Some(home) = home {
+            form.refresh_public_key(home);
+        }
+    });
+    ui.add_space(8.0);
+    ui.label("Chiave pubblica (da copiare in usbnetlite/etc/dropbear/authorized_keys sul Kindle)");
+    let mut shown = match &form.public_key {
+        Ok(key) => key.clone(),
+        Err(e) => e.clone(),
+    };
+    ui.add(egui::TextEdit::multiline(&mut shown).desired_rows(3).desired_width(f32::INFINITY).interactive(false));
+    if let Ok(key) = &form.public_key
+        && ui.button("Copia").clicked()
+    {
+        ui.ctx().copy_text(key.clone());
+    }
+    if let Some(error) = &form.last_error {
+        ui.add_space(8.0);
+        ui.label("Ultimo errore");
+        ui.label(egui::RichText::new(error).monospace().color(Color32::LIGHT_RED));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +169,35 @@ mod tests {
         assert_eq!(form.submit(None), None);
         assert!(form.errors.host.is_some() && form.errors.port.is_some());
         assert_eq!(form.port, "abc");
+    }
+
+    #[test]
+    fn corrupt_config_error_shows_in_the_form() {
+        let form = SettingsForm::for_loaded(Err("impostazioni non valide".into()), None, Some("ssh: old".into()));
+        assert_eq!(form.last_error.as_deref(), Some("impostazioni non valide"));
+        assert_eq!(form.port, "2022");
+        let form = SettingsForm::for_loaded(Ok(None), None, Some("ssh: old".into()));
+        assert_eq!(form.last_error.as_deref(), Some("ssh: old"));
+    }
+
+    #[test]
+    fn save_stays_visible_with_a_long_error_and_key() {
+        let mut form = SettingsForm::from_config(None);
+        form.public_key = Ok(format!("ssh-rsa {} dmt@pc", "A".repeat(700)));
+        form.last_error = Some(
+            "impostazioni non valide in /home/dmt/.config/kindle-screenshare/config.toml: TOML parse error at line 1, column 6\n  |\n1 | host = 192.168.1.161\n  |      ^\ninvalid string\nexpected `\"`, `'`"
+                .into(),
+        );
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 360.0));
+        let mut buttons = egui::Rect::NOTHING;
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| buttons = settings_contents(ui, &mut form, None).1);
+            output.textures_delta.clear();
+        }
+        assert!(buttons.is_positive(), "buttons not laid out: {buttons:?}");
+        assert!(buttons.max.y <= screen.max.y, "Salva/Annulla below the window: {buttons:?}");
     }
 
     #[test]

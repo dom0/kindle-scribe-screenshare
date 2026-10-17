@@ -38,7 +38,14 @@ pub fn load(dir: &Path) -> Result<Option<Config>, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("impossibile leggere {}: {e}", path.display())),
     };
-    toml::from_str(&text).map(Some).map_err(|e| format!("impostazioni non valide in {}: {e}", path.display()))
+    let cfg: Config =
+        toml::from_str(&text).map_err(|e| format!("impostazioni non valide in {}: {e}", path.display()))?;
+    // A hand-edited file gets the same checks as the form.
+    let identity = cfg.identity.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+    validate(&cfg.host, &cfg.port.to_string(), &identity, None).map(Some).map_err(|e| {
+        let fields: Vec<String> = [e.host, e.port].into_iter().flatten().collect();
+        format!("impostazioni non valide in {}: {}", path.display(), fields.join("; "))
+    })
 }
 
 /// Writes the config atomically, creating the directory if needed.
@@ -65,6 +72,8 @@ pub fn validate(host: &str, port: &str, identity: &str, home: Option<&Path>) -> 
         errors.host = Some("inserisci l'indirizzo del Kindle".into());
     } else if host.contains(char::is_whitespace) {
         errors.host = Some("l'indirizzo non può contenere spazi".into());
+    } else if host.contains('@') {
+        errors.host = Some("solo l'indirizzo, senza utente (es. 192.168.1.161)".into());
     }
     let port = match port.trim().parse::<u16>() {
         Ok(p) if p > 0 => Some(p),

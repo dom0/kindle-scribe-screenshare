@@ -8,7 +8,7 @@ use pc_client::app::{AppSetup, ViewerApp, native_options};
 use pc_client::config::{DEFAULT_PORT, config_dir_from};
 use pc_client::kindle::KindleTarget;
 use pc_client::layout::{Crop, parse_crop};
-use pc_client::target::{Source, find_daemon};
+use pc_client::target::Source;
 
 #[derive(Parser)]
 #[command(about = "Mostra in una finestra lo schermo del Kindle Scribe")]
@@ -47,14 +47,14 @@ fn main() -> ExitCode {
     let known_hosts = args.known_hosts.clone().unwrap_or_else(|| config_dir.join("known_hosts"));
     let exe = env::current_exe().unwrap_or_default();
     let cwd = env::current_dir().unwrap_or_default();
-    let daemon = find_daemon(args.daemon.as_deref(), &exe, &cwd);
     let source = match (&args.kindle, args.command.is_empty()) {
         (Some(host), _) => Source::CliKindle(KindleTarget {
             host: host.clone(),
             port: args.port,
             identity: args.identity.clone(),
             known_hosts: known_hosts.clone(),
-            daemon: daemon.clone().unwrap_or_default(),
+            // Replaced at every connect by the daemon found then.
+            daemon: PathBuf::new(),
         }),
         (None, false) => Source::Command(args.command.clone()),
         (None, true) => Source::Config,
@@ -63,7 +63,9 @@ fn main() -> ExitCode {
         source,
         config_dir,
         known_hosts,
-        daemon,
+        daemon: args.daemon.clone(),
+        exe,
+        cwd,
         home: home.map(PathBuf::from),
         crop: args.crop,
     };

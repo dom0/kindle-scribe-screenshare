@@ -16,7 +16,7 @@ use crate::config;
 use crate::connection::{self, Connection, Shared, Status};
 use crate::layout::{Crop, place, source_to_window};
 use crate::menu::status_badge;
-use crate::settings::SettingsForm;
+use crate::settings::{FormAction, SettingsForm, settings_contents};
 use crate::target::{Source, Startup, startup};
 
 const BACKGROUND: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
@@ -88,18 +88,29 @@ pub struct AppSetup {
     pub source: Source,
     pub config_dir: PathBuf,
     pub known_hosts: PathBuf,
+    /// `--daemon`, if given.
     pub daemon: Option<PathBuf>,
+    pub exe: PathBuf,
+    pub cwd: PathBuf,
     pub home: Option<PathBuf>,
     pub crop: Option<Crop>,
 }
 
-const NO_KINDLE: &str = "nessun Kindle configurato: apri Kindle → Impostazioni";
+impl AppSetup {
+    /// Looked up at every connect: after `make` or a reinstall, Connetti
+    /// finds the daemon without restarting the app.
+    pub fn find_daemon(&self) -> Option<PathBuf> {
+        crate::target::find_daemon(self.daemon.as_deref(), &self.exe, &self.cwd)
+    }
+}
 
-/// What the settings window asked for this frame.
-enum FormAction {
-    None,
-    Save,
-    Cancel,
+/// Canvas notice while the settings are missing or broken.
+pub fn settings_notice(invalid: bool) -> &'static str {
+    if invalid {
+        "impostazioni non valide: correggile in Kindle → Impostazioni"
+    } else {
+        "nessun Kindle configurato: apri Kindle → Impostazioni"
+    }
 }
 
 pub struct ViewerApp {
@@ -142,7 +153,7 @@ impl ViewerApp {
         self.notice = None;
         let setup = &self.setup;
         let loaded = config::load(&setup.config_dir);
-        match startup(&setup.source, loaded, &setup.known_hosts, setup.daemon.clone()) {
+        match startup(&setup.source, loaded, &setup.known_hosts, setup.find_daemon()) {
             Startup::Connect(command) => {
                 if !matches!(setup.source, Source::Command(_))
                     && let Some(dir) = setup.known_hosts.parent()
@@ -157,7 +168,7 @@ impl ViewerApp {
             }
             Startup::OpenSettings { error } => {
                 self.set_disconnected();
-                self.notice = Some(NO_KINDLE.into());
+                self.notice = Some(settings_notice(error.is_some()).into());
                 self.open_settings(error);
             }
             Startup::Notice(notice) => {
@@ -180,10 +191,9 @@ impl ViewerApp {
     }
 
     fn open_settings(&mut self, error: Option<String>) {
-        let saved = config::load(&self.setup.config_dir).ok().flatten();
-        let mut form = SettingsForm::from_config(saved.as_ref());
+        let last_error = self.shared.lock().unwrap().last_error.clone();
+        let mut form = SettingsForm::for_loaded(config::load(&self.setup.config_dir), error, last_error);
         form.cli_note = !matches!(self.setup.source, Source::Config);
-        form.last_error = error.or_else(|| self.shared.lock().unwrap().last_error.clone());
         if let Some(home) = &self.setup.home {
             form.refresh_public_key(home);
         }
@@ -258,63 +268,7 @@ impl ViewerApp {
         let home = self.setup.home.clone();
         let builder = ViewportBuilder::default().with_title("Impostazioni").with_inner_size([480.0, 360.0]);
         let action = ctx.show_viewport_immediate(ViewportId::from_hash_of("settings"), builder, |ui, _| {
-            let mut action = FormAction::None;
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.heading("Connessione al Kindle");
-                if form.cli_note {
-                    ui.label("avviato da riga di comando: le modifiche valgono dal prossimo avvio");
-                }
-                egui::Grid::new("settings_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                    ui.label("Indirizzo");
-                    ui.text_edit_singleline(&mut form.host);
-                    ui.end_row();
-                    if let Some(e) = &form.errors.host {
-                        ui.label("");
-                        ui.colored_label(Color32::LIGHT_RED, e);
-                        ui.end_row();
-                    }
-                    ui.label("Porta");
-                    ui.text_edit_singleline(&mut form.port);
-                    ui.end_row();
-                    if let Some(e) = &form.errors.port {
-                        ui.label("");
-                        ui.colored_label(Color32::LIGHT_RED, e);
-                        ui.end_row();
-                    }
-                    ui.label("Chiave privata");
-                    let changed = ui.text_edit_singleline(&mut form.identity).on_hover_text("vuoto: agent e chiavi standard di ssh").changed();
-                    ui.end_row();
-                    if changed && let Some(home) = &home {
-                        form.refresh_public_key(home);
-                    }
-                });
-                ui.add_space(8.0);
-                ui.label("Chiave pubblica (da copiare in usbnetlite/etc/dropbear/authorized_keys sul Kindle)");
-                let mut shown = match &form.public_key {
-                    Ok(key) => key.clone(),
-                    Err(e) => e.clone(),
-                };
-                ui.add(egui::TextEdit::multiline(&mut shown).desired_rows(3).desired_width(f32::INFINITY).interactive(false));
-                if let Ok(key) = &form.public_key
-                    && ui.button("Copia").clicked()
-                {
-                    ui.ctx().copy_text(key.clone());
-                }
-                if let Some(error) = &form.last_error {
-                    ui.add_space(8.0);
-                    ui.label("Ultimo errore");
-                    ui.colored_label(Color32::LIGHT_RED, error);
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Salva").clicked() {
-                        action = FormAction::Save;
-                    }
-                    if ui.button("Annulla").clicked() {
-                        action = FormAction::Cancel;
-                    }
-                });
-            });
+            let (mut action, _) = settings_contents(ui, form, home.as_deref());
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 action = FormAction::Cancel;
             }
@@ -510,6 +464,33 @@ mod tests {
         assert_eq!(visible_pointer(fresh, &Status::Connected, now + Duration::from_millis(600)), None);
         assert_eq!(visible_pointer(fresh, &Status::Connecting, now), None);
         assert_eq!(visible_pointer(None, &Status::Connected, now), None);
+    }
+
+    #[test]
+    fn invalid_config_has_its_own_notice() {
+        assert_eq!(settings_notice(false), "nessun Kindle configurato: apri Kindle → Impostazioni");
+        assert_eq!(settings_notice(true), "impostazioni non valide: correggile in Kindle → Impostazioni");
+    }
+
+    #[test]
+    fn daemon_is_looked_up_again_on_each_connect() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/unit-tmp/daemon-lookup");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let explicit = dir.join("kindle-daemon");
+        let setup = AppSetup {
+            source: Source::Config,
+            config_dir: dir.clone(),
+            known_hosts: dir.join("known_hosts"),
+            daemon: Some(explicit.clone()),
+            exe: dir.join("bin/kindle-screenshare"),
+            cwd: dir.clone(),
+            home: None,
+            crop: None,
+        };
+        assert_eq!(setup.find_daemon(), None);
+        std::fs::write(&explicit, b"x").unwrap();
+        assert_eq!(setup.find_daemon(), Some(explicit));
     }
 
     #[test]
