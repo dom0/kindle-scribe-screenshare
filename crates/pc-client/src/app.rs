@@ -26,6 +26,25 @@ pub fn status_lines(status: &Status, now: Instant) -> Option<(String, Option<Str
     }
 }
 
+/// Trilinear filtering: the page is usually shown at a fraction of its size
+/// (2480 rows in a few hundred pixels), and mipmaps keep thin lines visible.
+pub fn texture_options() -> TextureOptions {
+    TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR }
+}
+
+/// Window identity and renderer. glow, because egui-wgpu creates textures
+/// without mipmaps while egui_glow regenerates them on every upload.
+pub fn native_options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Kindle Scribe")
+            .with_app_id("kindle-screenshare")
+            .with_inner_size([600.0, 800.0]),
+        ..Default::default()
+    }
+}
+
 /// Grey bytes of a canvas region, row by row.
 pub fn region_gray(canvas: &Canvas, r: DirtyRect) -> Vec<u8> {
     let mut out = Vec::with_capacity(r.w * r.h);
@@ -103,13 +122,13 @@ impl eframe::App for ViewerApp {
         match upload {
             Upload::Full { size, gray, generation } => {
                 let image = ColorImage::from_gray(size, &gray);
-                self.texture = Some(ui.ctx().load_texture("kindle", image, TextureOptions::LINEAR));
+                self.texture = Some(ui.ctx().load_texture("kindle", image, texture_options()));
                 self.generation = generation;
             }
             Upload::Partial { rect, gray } => {
                 if let Some(texture) = &mut self.texture {
                     let image = ColorImage::from_gray([rect.w, rect.h], &gray);
-                    texture.set_partial([rect.x, rect.y], image, TextureOptions::LINEAR);
+                    texture.set_partial([rect.x, rect.y], image, texture_options());
                 }
             }
             Upload::Nothing => {}
@@ -161,6 +180,23 @@ mod tests {
         let late = Status::Disconnected { retry_at: now, reason: String::new() };
         let (main, _) = status_lines(&late, now + Duration::from_secs(2)).unwrap();
         assert_eq!(main, "Kindle disconnesso — nuovo tentativo tra 0 s");
+    }
+
+    #[test]
+    fn texture_uses_trilinear_mipmaps() {
+        // Without mipmaps a ~0.2x view drops 2-px ruled lines and thin strokes.
+        let options = texture_options();
+        assert_eq!(options.minification, egui::TextureFilter::Linear);
+        assert_eq!(options.mipmap_mode, Some(egui::TextureFilter::Linear));
+    }
+
+    #[test]
+    fn native_options_use_glow_and_pinned_window_identity() {
+        // egui-wgpu ignores mipmaps; egui_glow regenerates them on every upload.
+        let options = native_options();
+        assert_eq!(options.renderer, eframe::Renderer::Glow);
+        assert_eq!(options.viewport.title.as_deref(), Some("Kindle Scribe"));
+        assert_eq!(options.viewport.app_id.as_deref(), Some("kindle-screenshare"));
     }
 
     #[test]

@@ -1,7 +1,6 @@
 use clap::Parser;
-use eframe::egui;
 
-use pc_client::app::ViewerApp;
+use pc_client::app::{ViewerApp, native_options};
 use pc_client::layout::{Crop, parse_crop};
 
 #[derive(Parser)]
@@ -18,16 +17,9 @@ struct Args {
 
 fn main() -> eframe::Result {
     let args = Args::parse();
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Kindle Scribe")
-            .with_app_id("kindle-screenshare")
-            .with_inner_size([600.0, 800.0]),
-        ..Default::default()
-    };
     eframe::run_native(
         "Kindle Scribe",
-        options,
+        native_options(),
         Box::new(move |cc| Ok(Box::new(ViewerApp::new(&cc.egui_ctx, args.command, args.crop)))),
     )
 }
