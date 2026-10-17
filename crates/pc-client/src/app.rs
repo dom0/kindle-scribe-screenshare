@@ -1,7 +1,7 @@
 //! The viewer window: the Kindle screen fitted, rotated and cropped, plus a
 //! status overlay while not connected.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -111,21 +111,37 @@ pub fn show_info(ctx: &egui::Context, closed: &Arc<AtomicBool>, config_file: Pat
     let closed = Arc::clone(closed);
     let builder = ViewportBuilder::default().with_title("Informazioni").with_inner_size([400.0, 220.0]);
     ctx.show_viewport_deferred(ViewportId::from_hash_of("info"), builder, move |ui, _| {
-        let mut close = false;
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("Kindle Scribe Screenshare");
-            ui.label(format!("Versione {}", env!("CARGO_PKG_VERSION")));
-            ui.label("Mostra in tempo reale lo schermo del Kindle Scribe in una finestra da condividere in call.");
-            ui.label(format!("Protocollo v{}", protocol::VERSION));
-            ui.label(format!("Impostazioni: {}", config_file.display()));
-            ui.add_space(8.0);
-            close = ui.button("Chiudi").clicked();
-        });
+        let (close, _) = info_contents(ui, &config_file);
         if close || ui.ctx().input(|i| i.viewport().close_requested()) {
             closed.store(true, Ordering::SeqCst);
             ui.ctx().request_repaint_of(ViewportId::ROOT);
         }
     });
+}
+
+/// The Info window's contents: whether Chiudi was clicked, and where it is.
+pub fn info_contents(ui: &mut egui::Ui, config_file: &Path) -> (bool, egui::Rect) {
+    let mut close = false;
+    // Dialog style: the button in its own bar, bottom right.
+    let button = egui::Panel::bottom("info_buttons")
+        .show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let response = ui.button("Chiudi");
+                close = response.clicked();
+                response.rect
+            })
+            .inner
+        })
+        .inner;
+    egui::CentralPanel::default().show(ui, |ui| {
+        ui.heading("Kindle Scribe Screenshare");
+        ui.label(format!("Versione {}", env!("CARGO_PKG_VERSION")));
+        ui.label("Mostra in tempo reale lo schermo del Kindle Scribe in una finestra da condividere in call.");
+        ui.label(format!("Protocollo v{}", protocol::VERSION));
+        ui.label(format!("Impostazioni: {}", config_file.display()));
+    });
+    (close, button)
 }
 
 /// Canvas notice while the settings are missing or broken.
@@ -488,6 +504,21 @@ mod tests {
     fn invalid_config_has_its_own_notice() {
         assert_eq!(settings_notice(false), "nessun Kindle configurato: apri Kindle → Impostazioni");
         assert_eq!(settings_notice(true), "impostazioni non valide: correggile in Kindle → Impostazioni");
+    }
+
+    #[test]
+    fn info_close_button_sits_bottom_right() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 220.0));
+        let mut button = egui::Rect::NOTHING;
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| button = info_contents(ui, Path::new("/c/config.toml")).1);
+            output.textures_delta.clear();
+        }
+        assert!(button.is_positive(), "button not laid out: {button:?}");
+        assert!(screen.max.x - button.max.x <= 16.0, "Chiudi not at the right edge: {button:?}");
+        assert!(screen.max.y - button.max.y <= 16.0, "Chiudi not at the bottom: {button:?}");
     }
 
     #[test]
