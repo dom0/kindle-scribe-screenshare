@@ -60,6 +60,28 @@ pub fn place(src_w: usize, src_h: usize, crop: Option<Crop>, rotation: Rotation,
     Some(Placement { rect, uv })
 }
 
+/// Window position of source pixel `p` under `placement`; `None` outside
+/// the area shown (the crop).
+pub fn source_to_window(placement: &Placement, src_w: usize, src_h: usize, p: (u16, u16)) -> Option<Pos2> {
+    if src_w == 0 || src_h == 0 {
+        return None;
+    }
+    let (u, v) = (f32::from(p.0) / src_w as f32, f32::from(p.1) / src_h as f32);
+    let [tl, tr, _, bl] = placement.uv;
+    let (d1, d2) = (tr - tl, bl - tl);
+    let det = d1.x * d2.y - d1.y * d2.x;
+    if det.abs() < f32::EPSILON {
+        return None;
+    }
+    let (du, dv) = (u - tl.x, v - tl.y);
+    let a = (du * d2.y - dv * d2.x) / det;
+    let b = (d1.x * dv - d1.y * du) / det;
+    if !(0.0..=1.0).contains(&a) || !(0.0..=1.0).contains(&b) {
+        return None;
+    }
+    Some(placement.rect.left_top() + vec2(a * placement.rect.width(), b * placement.rect.height()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,6 +127,22 @@ mod tests {
         let thin = Rect::from_min_size(Pos2::ZERO, vec2(0.0, 500.0));
         assert_eq!(place(1860, 2480, None, Rotation::R0, empty), None);
         assert_eq!(place(1860, 2480, None, Rotation::R0, thin), None);
+    }
+
+    #[test]
+    fn source_to_window_maps_points_with_rotation_and_crop() {
+        let p = place(1860, 2480, None, Rotation::R0, square()).unwrap();
+        let c = source_to_window(&p, 1860, 2480, (930, 1240)).unwrap();
+        assert!(close(c.x, 500.0) && close(c.y, 500.0), "{c:?}");
+        // R90: the source top-left corner ends up at the top-right of the window.
+        let r = place(1860, 2480, None, Rotation::R90, square()).unwrap();
+        let tl = source_to_window(&r, 1860, 2480, (0, 0)).unwrap();
+        assert!(close(tl.x, r.rect.max.x) && close(tl.y, r.rect.min.y), "{tl:?} in {:?}", r.rect);
+        // Outside the crop: no pointer.
+        let crop = Crop { x: 0, y: 0, w: 1860, h: 1240 };
+        let half = place(1860, 2480, Some(crop), Rotation::R0, square()).unwrap();
+        assert_eq!(source_to_window(&half, 1860, 2480, (930, 2000)), None);
+        assert!(source_to_window(&half, 1860, 2480, (930, 100)).is_some());
     }
 
     #[test]

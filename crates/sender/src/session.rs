@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use protocol::{Message, Rotation, VERSION, read_message, write_message};
+use protocol::{Message, PenPhase, Rotation, VERSION, read_message, write_message};
 
 use crate::{Frame, Region, TileDiffer};
 
@@ -12,6 +12,10 @@ use crate::{Frame, Region, TileDiffer};
 pub trait FrameSource {
     fn capture(&mut self) -> &Frame;
     fn rotation(&self) -> Rotation;
+    /// Pen position and phase to report with the next frame (laser pointer).
+    fn pointer(&self) -> Option<(u16, u16, PenPhase)> {
+        None
+    }
 }
 
 /// One client connection: what has been sent so far and what changed since.
@@ -21,17 +25,23 @@ pub struct Session {
     geometry: Option<(usize, usize, Rotation)>,
     hello_sent: bool,
     keyframe_pending: bool,
+    pen: Option<Message>,
     seq: u32,
 }
 
 impl Session {
     pub fn new(tile: usize) -> Session {
-        Session { tile, differ: None, geometry: None, hello_sent: false, keyframe_pending: false, seq: 0 }
+        Session { tile, differ: None, geometry: None, hello_sent: false, keyframe_pending: false, pen: None, seq: 0 }
     }
 
     /// Makes the next full send carry every tile again.
     pub fn request_keyframe(&mut self) {
         self.keyframe_pending = true;
+    }
+
+    /// Reports the pen with the next send, after Hello and before `FrameEnd`.
+    pub fn set_pen(&mut self, x: u16, y: u16, phase: PenPhase) {
+        self.pen = Some(Message::Pen { x, y, phase });
     }
 
     /// True until the first send and after `request_keyframe`, until a full
@@ -87,6 +97,9 @@ impl Session {
         };
         for tile in tiles {
             write_message(out, &Message::Tile(tile))?;
+        }
+        if let Some(pen) = self.pen.take() {
+            write_message(out, &pen)?;
         }
         write_message(out, &Message::FrameEnd { seq: self.seq })?;
         self.seq = self.seq.wrapping_add(1);
@@ -145,6 +158,9 @@ pub fn run<W: Write, R: Read + Send + 'static>(
         if commands.keyframe.swap(false, Ordering::SeqCst) {
             session.request_keyframe();
         }
+        if let Some((x, y, phase)) = source.pointer() {
+            session.set_pen(x, y, phase);
+        }
         session.tick(source, &mut out)?;
         frames += 1;
         next += period;
@@ -162,7 +178,7 @@ pub fn run<W: Write, R: Read + Send + 'static>(
 mod tests {
     use super::*;
     use crate::Region;
-    use protocol::Tile;
+    use protocol::{PenPhase, Tile};
     use std::io::{self, Cursor, Write};
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
@@ -170,11 +186,12 @@ mod tests {
     struct StaticSource {
         frame: Frame,
         rotation: Rotation,
+        pointer: Option<(u16, u16, PenPhase)>,
     }
 
     impl StaticSource {
         fn new() -> Self {
-            StaticSource { frame: Frame::new(128, 64, 130, 255), rotation: Rotation::R0 }
+            StaticSource { frame: Frame::new(128, 64, 130, 255), rotation: Rotation::R0, pointer: None }
         }
     }
 
@@ -184,6 +201,9 @@ mod tests {
         }
         fn rotation(&self) -> Rotation {
             self.rotation
+        }
+        fn pointer(&self) -> Option<(u16, u16, PenPhase)> {
+            self.pointer
         }
     }
 
@@ -216,7 +236,7 @@ mod tests {
     fn first_tick_sends_hello_geometry_keyframe_frameend() {
         let msgs = tick(&mut Session::new(64), &mut StaticSource::new());
         assert_eq!(msgs.len(), 5);
-        assert_eq!(msgs[0], Message::Hello { version: 1 });
+        assert_eq!(msgs[0], Message::Hello { version: protocol::VERSION });
         assert_eq!(msgs[1], Message::Geometry { width: 128, height: 64, rotation: Rotation::R0 });
         assert_eq!(tile_x(&msgs[2]), Some(0));
         assert_eq!(tile_x(&msgs[3]), Some(64));
@@ -282,10 +302,33 @@ mod tests {
         session.send(&source.frame, Rotation::R0, tiny, &mut out).unwrap();
         let msgs = decode_all(&out);
         assert_eq!(msgs.len(), 5);
-        assert_eq!(msgs[0], Message::Hello { version: 1 });
+        assert_eq!(msgs[0], Message::Hello { version: protocol::VERSION });
         assert_eq!(msgs[1], Message::Geometry { width: 128, height: 64, rotation: Rotation::R0 });
         assert!(tile_x(&msgs[2]).is_some() && tile_x(&msgs[3]).is_some());
         assert_eq!(msgs[4], Message::FrameEnd { seq: 0 });
+    }
+
+    #[test]
+    fn pen_is_sent_after_hello_and_before_frame_end() {
+        let (mut session, mut source) = (Session::new(64), StaticSource::new());
+        session.set_pen(5, 6, PenPhase::Hover);
+        let msgs = tick(&mut session, &mut source);
+        assert_eq!(msgs[0], Message::Hello { version: protocol::VERSION });
+        let n = msgs.len();
+        assert_eq!(msgs[n - 2], Message::Pen { x: 5, y: 6, phase: PenPhase::Hover });
+        assert_eq!(msgs[n - 1], Message::FrameEnd { seq: 0 });
+        assert!(!tick(&mut session, &mut source).iter().any(|m| matches!(m, Message::Pen { .. })), "pen sent twice");
+    }
+
+    #[test]
+    fn run_sends_source_pointer_each_tick() {
+        let mut source = StaticSource::new();
+        source.pointer = Some((7, 8, PenPhase::Touching));
+        let mut out = Vec::new();
+        let cfg = RunConfig { tile: 64, fps: 1000, max_frames: Some(2) };
+        run(&mut source, &mut out, OpenInput, &cfg).unwrap();
+        let pens = decode_all(&out).into_iter().filter(|m| matches!(m, Message::Pen { .. })).count();
+        assert_eq!(pens, 2);
     }
 
     #[test]

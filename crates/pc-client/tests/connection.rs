@@ -20,7 +20,7 @@ fn fixture(name: &str, msgs: &[Message], trailing: &[u8]) -> PathBuf {
 
 fn first_frame() -> Vec<Message> {
     vec![
-        Message::Hello { version: 1 },
+        Message::Hello { version: protocol::VERSION },
         Message::Geometry { width: 128, height: 64, rotation: Rotation::R0 },
         Message::Tile(Tile { x: 0, y: 0, w: 64, h: 64, pixels: vec![0; 64 * 64] }),
         Message::FrameEnd { seq: 0 },
@@ -174,7 +174,7 @@ fn command_exiting_before_hello_reports_exit_code() {
 #[test]
 fn bad_tiles_request_keyframe_at_most_once_per_second() {
     let mut msgs = vec![
-        Message::Hello { version: 1 },
+        Message::Hello { version: protocol::VERSION },
         Message::Geometry { width: 128, height: 64, rotation: Rotation::R0 },
     ];
     for _ in 0..50 {
@@ -201,7 +201,7 @@ fn bad_tiles_request_keyframe_at_most_once_per_second() {
 
 #[test]
 fn attempts_keep_growing_when_daemon_dies_after_hello() {
-    let path = fixture("hello-only.bin", &[Message::Hello { version: 1 }], &[]);
+    let path = fixture("hello-only.bin", &[Message::Hello { version: protocol::VERSION }], &[]);
     let counter = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("hello-only-count.txt");
     let _ = std::fs::remove_file(&counter);
     let script = format!("echo x >> '{}'; cat '{}'", counter.display(), path.display());

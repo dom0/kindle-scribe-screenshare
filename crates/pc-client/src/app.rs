@@ -5,14 +5,27 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::epaint::Vertex;
-use eframe::egui::{self, Color32, ColorImage, FontId, Mesh, Shape, TextureHandle, TextureOptions};
+use eframe::egui::{self, Color32, ColorImage, FontId, Mesh, Shape, Stroke, TextureHandle, TextureOptions};
 
-use crate::canvas::{Canvas, DirtyRect};
+use crate::canvas::{Canvas, DirtyRect, Pointer};
 use crate::connection::{self, Connection, Shared, Status};
-use crate::layout::{Crop, place};
+use crate::layout::{Crop, place, source_to_window};
 
 const BACKGROUND: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
 const OVERLAY: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 190);
+const POINTER_FILL: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
+const POINTER_RADIUS: f32 = 6.0;
+/// A pointer not refreshed for this long is hidden (no "ghost" dot).
+const POINTER_TTL: Duration = Duration::from_millis(500);
+
+/// Laser pointer to draw now, if any: only while connected and fresh.
+pub fn visible_pointer(pointer: Option<Pointer>, status: &Status, now: Instant) -> Option<(u16, u16)> {
+    let p = pointer?;
+    if !matches!(status, Status::Connected) {
+        return None;
+    }
+    (now.saturating_duration_since(p.at) <= POINTER_TTL).then_some((p.x, p.y))
+}
 
 /// Overlay text for `status`: main line and optional detail; `None` when connected.
 pub fn status_lines(status: &Status, now: Instant) -> Option<(String, Option<String>)> {
@@ -79,9 +92,10 @@ impl ViewerApp {
     }
 
     /// Copies changed pixels out under the lock; converts them after.
-    fn take_upload(&self) -> (Upload, [usize; 2], protocol::Rotation, Status) {
+    fn take_upload(&self) -> (Upload, [usize; 2], protocol::Rotation, Status, Option<Pointer>) {
         let mut shared = self.shared.lock().unwrap();
         let status = shared.status.clone();
+        let pointer = shared.canvas.pointer;
         let canvas = &mut shared.canvas;
         let size = [canvas.width, canvas.height];
         let dirty = canvas.take_dirty();
@@ -93,7 +107,7 @@ impl ViewerApp {
         } else {
             Upload::Nothing
         };
-        (upload, size, canvas.rotation, status)
+        (upload, size, canvas.rotation, status, pointer)
     }
 
     fn draw_overlay(ui: &egui::Ui, status: &Status) {
@@ -118,7 +132,7 @@ impl ViewerApp {
 
 impl eframe::App for ViewerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let (upload, size, rotation, status) = self.take_upload();
+        let (upload, size, rotation, status, pointer) = self.take_upload();
         match upload {
             Upload::Full { size, gray, generation } => {
                 let image = ColorImage::from_gray(size, &gray);
@@ -136,7 +150,8 @@ impl eframe::App for ViewerApp {
 
         let area = ui.max_rect();
         ui.painter().rect_filled(area, 0.0, BACKGROUND);
-        if let (Some(texture), Some(p)) = (&self.texture, place(size[0], size[1], self.crop, rotation, area)) {
+        let placement = place(size[0], size[1], self.crop, rotation, area);
+        if let (Some(texture), Some(p)) = (&self.texture, &placement) {
             let mut mesh = Mesh::with_texture(texture.id());
             let corners = [p.rect.left_top(), p.rect.right_top(), p.rect.right_bottom(), p.rect.left_bottom()];
             for (pos, uv) in corners.into_iter().zip(p.uv) {
@@ -144,6 +159,13 @@ impl eframe::App for ViewerApp {
             }
             mesh.indices.extend([0, 1, 2, 0, 2, 3]);
             ui.painter().add(Shape::mesh(mesh));
+        }
+        if let (Some(at), Some(p)) = (visible_pointer(pointer, &status, Instant::now()), &placement)
+            && let Some(center) = source_to_window(p, size[0], size[1], at)
+        {
+            ui.painter().circle(center, POINTER_RADIUS, POINTER_FILL, Stroke::new(1.5, Color32::WHITE));
+            // Repaint soon so a pointer that stops updating disappears.
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         Self::draw_overlay(ui, &status);
         if matches!(status, Status::Disconnected { .. }) {
@@ -155,6 +177,7 @@ impl eframe::App for ViewerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::Pointer;
     use protocol::{Message, Rotation, Tile};
 
     #[test]
@@ -197,6 +220,16 @@ mod tests {
         assert_eq!(options.renderer, eframe::Renderer::Glow);
         assert_eq!(options.viewport.title.as_deref(), Some("Kindle Scribe"));
         assert_eq!(options.viewport.app_id.as_deref(), Some("kindle-screenshare"));
+    }
+
+    #[test]
+    fn pointer_hidden_when_stale_or_disconnected() {
+        let now = Instant::now();
+        let fresh = Some(Pointer { x: 5, y: 6, at: now });
+        assert_eq!(visible_pointer(fresh, &Status::Connected, now + Duration::from_millis(100)), Some((5, 6)));
+        assert_eq!(visible_pointer(fresh, &Status::Connected, now + Duration::from_millis(600)), None);
+        assert_eq!(visible_pointer(fresh, &Status::Connecting, now), None);
+        assert_eq!(visible_pointer(None, &Status::Connected, now), None);
     }
 
     #[test]

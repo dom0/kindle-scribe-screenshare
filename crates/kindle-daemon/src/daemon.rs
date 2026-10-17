@@ -5,11 +5,11 @@ use std::io::{self, Write};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use protocol::Rotation;
+use protocol::{PenPhase, Rotation};
 use sender::{Commands, Frame, Rect, Region, Session, align_to_tiles};
 
 use crate::fb::FbGeometry;
-use crate::mapping::{PenRanges, raw_box_to_rect};
+use crate::mapping::{PenRanges, pen_to_screen, raw_box_to_rect};
 use crate::pen::PenTracker;
 use crate::scheduler::{Plan, Scheduler, SchedulerConfig};
 
@@ -50,6 +50,7 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
     let mut tracker = PenTracker::new();
     let mut next_tick = Instant::now();
     let mut was_active = false;
+    let mut last_phase = PenPhase::Far;
     let mut frames = 0u64;
     while cfg.max_frames.is_none_or(|max| frames < max) {
         if commands.closed.load(Ordering::SeqCst) {
@@ -79,6 +80,19 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
             (g.width, g.height, g.stride, g.rotate) != (geo.width, geo.height, geo.stride, geo.rotate)
         });
         let need_full = session.needs_full() || rotated;
+        // Laser pointer: the position every tick while hovering, and one
+        // message when the pen touches or leaves.
+        let pen = tracker.state();
+        let phase = match (pen.near, pen.touching) {
+            (_, true) => PenPhase::Touching,
+            (true, false) => PenPhase::Hover,
+            (false, false) => PenPhase::Far,
+        };
+        if phase == PenPhase::Hover || phase != last_phase {
+            let (x, y) = pen_to_screen(pen.raw, cfg.ranges, geo.rotate, geo.width, geo.height);
+            session.set_pen(x as u16, y as u16, phase);
+            last_phase = phase;
+        }
         let plan = scheduler.plan(now, tracker.state().near, pen_rect, need_full, geo.width, geo.height);
         match plan {
             Plan::Full => {
