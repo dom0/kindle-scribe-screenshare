@@ -1,0 +1,174 @@
+//! The viewer window: the Kindle screen fitted, rotated and cropped, plus a
+//! status overlay while not connected.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use eframe::egui::epaint::Vertex;
+use eframe::egui::{self, Color32, ColorImage, FontId, Mesh, Shape, TextureHandle, TextureOptions};
+
+use crate::canvas::{Canvas, DirtyRect};
+use crate::connection::{self, Connection, Shared, Status};
+use crate::layout::{Crop, place};
+
+const BACKGROUND: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
+const OVERLAY: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 190);
+
+/// Overlay text for `status`: main line and optional detail; `None` when connected.
+pub fn status_lines(status: &Status, now: Instant) -> Option<(String, Option<String>)> {
+    match status {
+        Status::Connected => None,
+        Status::Connecting => Some(("Connessione al Kindle…".to_string(), None)),
+        Status::Disconnected { retry_at, reason } => {
+            let secs = retry_at.saturating_duration_since(now).as_millis().div_ceil(1000);
+            Some((format!("Kindle disconnesso — nuovo tentativo tra {secs} s"), Some(reason.clone())))
+        }
+    }
+}
+
+/// Grey bytes of a canvas region, row by row.
+pub fn region_gray(canvas: &Canvas, r: DirtyRect) -> Vec<u8> {
+    let mut out = Vec::with_capacity(r.w * r.h);
+    for y in r.y..r.y + r.h {
+        let start = y * canvas.width + r.x;
+        out.extend_from_slice(&canvas.pixels[start..start + r.w]);
+    }
+    out
+}
+
+/// What the UI copies out of the shared state each frame.
+enum Upload {
+    Nothing,
+    Full { size: [usize; 2], gray: Vec<u8>, generation: u64 },
+    Partial { rect: DirtyRect, gray: Vec<u8> },
+}
+
+pub struct ViewerApp {
+    shared: Arc<Mutex<Shared>>,
+    crop: Option<Crop>,
+    texture: Option<TextureHandle>,
+    generation: u64,
+    _connection: Connection,
+}
+
+impl ViewerApp {
+    pub fn new(ctx: &egui::Context, command: Vec<String>, crop: Option<Crop>) -> ViewerApp {
+        let shared = Arc::new(Mutex::new(Shared { canvas: Canvas::new(), status: Status::Connecting }));
+        let repaint = ctx.clone();
+        let connection = connection::spawn(command, Arc::clone(&shared), Box::new(move || repaint.request_repaint()));
+        ViewerApp { shared, crop, texture: None, generation: 0, _connection: connection }
+    }
+
+    /// Copies changed pixels out under the lock; converts them after.
+    fn take_upload(&self) -> (Upload, [usize; 2], protocol::Rotation, Status) {
+        let mut shared = self.shared.lock().unwrap();
+        let status = shared.status.clone();
+        let canvas = &mut shared.canvas;
+        let size = [canvas.width, canvas.height];
+        let dirty = canvas.take_dirty();
+        let upload = if canvas.generation != self.generation && canvas.width > 0 && canvas.height > 0 {
+            let all = DirtyRect { x: 0, y: 0, w: canvas.width, h: canvas.height };
+            Upload::Full { size, gray: region_gray(canvas, all), generation: canvas.generation }
+        } else if let Some(rect) = dirty.filter(|_| self.texture.is_some()) {
+            Upload::Partial { rect, gray: region_gray(canvas, rect) }
+        } else {
+            Upload::Nothing
+        };
+        (upload, size, canvas.rotation, status)
+    }
+
+    fn draw_overlay(ui: &egui::Ui, status: &Status) {
+        let Some((main, detail)) = status_lines(status, Instant::now()) else {
+            return;
+        };
+        let painter = ui.painter();
+        let origin = ui.max_rect().left_top() + egui::vec2(12.0, 12.0);
+        let main = painter.layout_no_wrap(main, FontId::proportional(18.0), Color32::WHITE);
+        let detail = detail.map(|d| painter.layout_no_wrap(d, FontId::proportional(13.0), Color32::LIGHT_GRAY));
+        let width = main.size().x.max(detail.as_ref().map_or(0.0, |d| d.size().x));
+        let height = main.size().y + detail.as_ref().map_or(0.0, |d| d.size().y + 4.0);
+        let bg = egui::Rect::from_min_size(origin, egui::vec2(width, height)).expand(8.0);
+        painter.rect_filled(bg, 6.0, OVERLAY);
+        let main_height = main.size().y;
+        painter.galley(origin, main, Color32::WHITE);
+        if let Some(detail) = detail {
+            painter.galley(origin + egui::vec2(0.0, main_height + 4.0), detail, Color32::LIGHT_GRAY);
+        }
+    }
+}
+
+impl eframe::App for ViewerApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let (upload, size, rotation, status) = self.take_upload();
+        match upload {
+            Upload::Full { size, gray, generation } => {
+                let image = ColorImage::from_gray(size, &gray);
+                self.texture = Some(ui.ctx().load_texture("kindle", image, TextureOptions::LINEAR));
+                self.generation = generation;
+            }
+            Upload::Partial { rect, gray } => {
+                if let Some(texture) = &mut self.texture {
+                    let image = ColorImage::from_gray([rect.w, rect.h], &gray);
+                    texture.set_partial([rect.x, rect.y], image, TextureOptions::LINEAR);
+                }
+            }
+            Upload::Nothing => {}
+        }
+
+        let area = ui.max_rect();
+        ui.painter().rect_filled(area, 0.0, BACKGROUND);
+        if let (Some(texture), Some(p)) = (&self.texture, place(size[0], size[1], self.crop, rotation, area)) {
+            let mut mesh = Mesh::with_texture(texture.id());
+            let corners = [p.rect.left_top(), p.rect.right_top(), p.rect.right_bottom(), p.rect.left_bottom()];
+            for (pos, uv) in corners.into_iter().zip(p.uv) {
+                mesh.vertices.push(Vertex { pos, uv, color: Color32::WHITE });
+            }
+            mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+            ui.painter().add(Shape::mesh(mesh));
+        }
+        Self::draw_overlay(ui, &status);
+        if matches!(status, Status::Disconnected { .. }) {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::{Message, Rotation, Tile};
+
+    #[test]
+    fn connected_has_no_overlay() {
+        assert_eq!(status_lines(&Status::Connected, Instant::now()), None);
+    }
+
+    #[test]
+    fn connecting_overlay_text() {
+        let lines = status_lines(&Status::Connecting, Instant::now());
+        assert_eq!(lines, Some(("Connessione al Kindle…".to_string(), None)));
+    }
+
+    #[test]
+    fn disconnected_overlay_rounds_seconds_up() {
+        let now = Instant::now();
+        let status = Status::Disconnected { retry_at: now + Duration::from_millis(500), reason: "chiuso".into() };
+        let lines = status_lines(&status, now);
+        assert_eq!(
+            lines,
+            Some(("Kindle disconnesso — nuovo tentativo tra 1 s".to_string(), Some("chiuso".to_string())))
+        );
+        let late = Status::Disconnected { retry_at: now, reason: String::new() };
+        let (main, _) = status_lines(&late, now + Duration::from_secs(2)).unwrap();
+        assert_eq!(main, "Kindle disconnesso — nuovo tentativo tra 0 s");
+    }
+
+    #[test]
+    fn region_gray_extracts_rows() {
+        let mut canvas = Canvas::new();
+        canvas.apply(&Message::Geometry { width: 4, height: 3, rotation: Rotation::R0 }).unwrap();
+        let pixels = (0..12).collect();
+        canvas.apply(&Message::Tile(Tile { x: 0, y: 0, w: 4, h: 3, pixels })).unwrap();
+        assert_eq!(region_gray(&canvas, DirtyRect { x: 1, y: 1, w: 2, h: 2 }), vec![5, 6, 9, 10]);
+    }
+}
