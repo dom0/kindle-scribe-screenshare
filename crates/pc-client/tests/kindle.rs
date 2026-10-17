@@ -71,14 +71,3 @@ fn kindle_command_runs_deploy_then_daemon_with_fake_ssh() {
     assert!(calls[1].ends_with("exec /tmp/kindle-daemon"), "{calls:?}");
     assert_eq!(std::fs::read(&upload).unwrap(), b"\x7fELF fake daemon");
 }
-
-#[test]
-fn missing_daemon_binary_is_reported_at_startup() {
-    let out = Command::new(env!("CARGO_BIN_EXE_pc-client"))
-        .args(["--kindle", "root@127.0.0.1", "--daemon", "/nonexistent/kindle-daemon"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("demone non trovato"), "stderr: {stderr}");
-}

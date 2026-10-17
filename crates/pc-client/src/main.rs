@@ -4,11 +4,11 @@ use std::process::ExitCode;
 
 use clap::{ArgGroup, Parser};
 
-use pc_client::app::{ViewerApp, native_options};
-use pc_client::config::{self, DEFAULT_PORT, config_dir_from};
+use pc_client::app::{AppSetup, ViewerApp, native_options};
+use pc_client::config::{DEFAULT_PORT, config_dir_from};
 use pc_client::kindle::KindleTarget;
 use pc_client::layout::{Crop, parse_crop};
-use pc_client::target::{Source, Startup, find_daemon, startup};
+use pc_client::target::{Source, find_daemon};
 
 #[derive(Parser)]
 #[command(about = "Mostra in una finestra lo schermo del Kindle Scribe")]
@@ -59,28 +59,18 @@ fn main() -> ExitCode {
         (None, false) => Source::Command(args.command.clone()),
         (None, true) => Source::Config,
     };
-    let command = match startup(&source, config::load(&config_dir), &known_hosts, daemon) {
-        Startup::Connect(command) => command,
-        Startup::Notice(notice) => {
-            eprintln!("pc-client: {notice}");
-            return ExitCode::from(2);
-        }
-        Startup::OpenSettings { error } => {
-            eprintln!("pc-client: nessuna impostazione valida ({})", error.unwrap_or_else(|| "file mancante".into()));
-            return ExitCode::from(2);
-        }
+    let setup = AppSetup {
+        source,
+        config_dir,
+        known_hosts,
+        daemon,
+        home: home.map(PathBuf::from),
+        crop: args.crop,
     };
-    if !matches!(source, Source::Command(_))
-        && let Some(dir) = known_hosts.parent()
-    {
-        // ssh writes known_hosts but does not create its directory.
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let crop = args.crop;
     let result = eframe::run_native(
         "Kindle Scribe",
         native_options(),
-        Box::new(move |cc| Ok(Box::new(ViewerApp::new(&cc.egui_ctx, command, crop)))),
+        Box::new(move |cc| Ok(Box::new(ViewerApp::new(&cc.egui_ctx, setup)))),
     );
     match result {
         Ok(()) => ExitCode::SUCCESS,

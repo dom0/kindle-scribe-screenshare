@@ -10,3 +10,5 @@ pub mod config;
 pub mod keys;
 pub mod sshdiag;
 pub mod target;
+pub mod menu;
+pub mod settings;
