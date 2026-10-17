@@ -14,7 +14,7 @@ use crate::layout::{Crop, place, source_to_window};
 const BACKGROUND: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
 const OVERLAY: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 190);
 const POINTER_FILL: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
-const POINTER_RADIUS: f32 = 6.0;
+const POINTER_RADIUS: f32 = 4.5;
 /// A pointer not refreshed for this long is hidden (no "ghost" dot).
 const POINTER_TTL: Duration = Duration::from_millis(500);
 
@@ -163,7 +163,7 @@ impl eframe::App for ViewerApp {
         if let (Some(at), Some(p)) = (visible_pointer(pointer, &status, Instant::now()), &placement)
             && let Some(center) = source_to_window(p, size[0], size[1], at)
         {
-            ui.painter().circle(center, POINTER_RADIUS, POINTER_FILL, Stroke::new(1.5, Color32::WHITE));
+            ui.painter().circle(center, POINTER_RADIUS, POINTER_FILL, Stroke::new(1.2, Color32::WHITE));
             // Repaint soon so a pointer that stops updating disappears.
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }

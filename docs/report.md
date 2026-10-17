@@ -48,6 +48,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 | D14 | Uso **solo su LAN/WiFi** fidata (casa); niente reti ospiti/aziendali | Scelta dell'utente: il WiFi basta, USB networking (O7) resta opzionale |
 | D15 | Il viewer è una **finestra normale** del desktop; la si condivide in Meet (o altro) come qualsiasi finestra | Scelta dell'utente: il modo di condivisione è ininfluente |
 | D16 | **Il client copia il demone in `/tmp` del Kindle a ogni avvio** (via ssh) e poi lo esegue | Scelta dell'utente: niente di permanente sul Kindle (`/tmp` è in RAM), gira sempre l'ultima versione; costo ~1 s all'avvio |
+| D17 | **Puntatore laser**: con la penna vicina ma non a contatto, il viewer mostra un puntino rosso (#E53935, 9 px, bordo bianco) dove si trova la penna; sparisce al contatto, allontanando la penna, dopo 500 ms senza aggiornamenti o se il Kindle è disconnesso; sempre attivo | Scelta dell'utente, come il cursore della Wacom in Xournal++. Il demone invia la posizione a ogni ciclo (~30 Hz) con il nuovo messaggio `Pen` (protocollo v2) |
 
 ## 4. Architettura (fase 1)
 
