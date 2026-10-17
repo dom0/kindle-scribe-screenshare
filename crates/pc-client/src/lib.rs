@@ -1,0 +1,5 @@
+//! PC viewer for the Kindle Scribe screen: rebuilds the screen from tiles and
+//! shows it in a normal desktop window.
+
+pub mod canvas;
+pub mod layout;

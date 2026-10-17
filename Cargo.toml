@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/sender", "crates/fake-kindle"]
+members = ["crates/protocol", "crates/sender", "crates/fake-kindle", "crates/pc-client"]
 exclude = ["tests/t3-mmap"]
 
 [workspace.package]
