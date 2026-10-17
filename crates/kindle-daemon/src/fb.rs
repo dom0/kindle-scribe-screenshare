@@ -3,7 +3,9 @@
 //! The memory is uncached (report R2): it is only ever copied row by row
 //! into a RAM `Frame`, never scanned in place.
 
+use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File};
+use std::hash::{Hash, Hasher};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -38,6 +40,23 @@ pub fn copy_rect(src: &[u8], geo: &FbGeometry, dst: &mut Frame, rect: Rect) {
         let out = y * dst.stride + rect.x;
         dst.data[out..out + rect.w].copy_from_slice(row);
     }
+}
+
+/// Hash of one visible row in `row_step`: a cheap "did the screen change?"
+/// check. Each row is copied to RAM before hashing (the memory is uncached).
+pub fn sample_rows(src: &[u8], geo: &FbGeometry, row_step: usize) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    let mut row = Vec::with_capacity(geo.width);
+    for y in (0..geo.height).step_by(row_step.max(1)) {
+        let start = (geo.yoffset + y) * geo.stride;
+        let Some(src_row) = src.get(start..start + geo.width) else {
+            break;
+        };
+        row.clear();
+        row.extend_from_slice(src_row);
+        row.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// `struct fb_var_screeninfo` from linux/fb.h: 40 `__u32` fields.
@@ -108,6 +127,15 @@ impl FbDevice {
     /// The geometry as the driver reports it now, without remapping.
     pub fn current(&self) -> io::Result<FbGeometry> {
         self.read_geometry()
+    }
+
+    pub fn probe(&self, row_step: usize) -> u64 {
+        if self.map.is_null() {
+            return 0;
+        }
+        // SAFETY: the mapping is map_len bytes and stays valid until unmap.
+        let src = unsafe { std::slice::from_raw_parts(self.map as *const u8, self.map_len) };
+        sample_rows(src, &self.geometry, row_step)
     }
 
     fn read_geometry(&self) -> io::Result<FbGeometry> {
@@ -182,6 +210,22 @@ mod tests {
         let mut dst = Frame::new(4, 3, 6, 255);
         copy_rect(&src, &geo(3, 6), &mut dst, Rect { x: 0, y: 0, w: 4, h: 3 });
         assert_eq!(visible_rows(&dst)[0], vec![18, 19, 20, 21]);
+    }
+
+    #[test]
+    fn sample_rows_sees_sampled_rows_only() {
+        let geo = FbGeometry { width: 4, height: 4, stride: 6, yoffset: 0, virtual_height: 4, rotate: 3 };
+        let mut src: Vec<u8> = (0..24).collect();
+        let base = sample_rows(&src, &geo, 2);
+        src[6] = 99; // row 1: not sampled with step 2
+        assert_eq!(sample_rows(&src, &geo, 2), base);
+        src[12] = 99; // row 2: sampled
+        assert_ne!(sample_rows(&src, &geo, 2), base);
+        src[16] = 77; // padding of row 2: never looked at
+        let with_padding = sample_rows(&src, &geo, 2);
+        src[16] = 0;
+        assert_eq!(sample_rows(&src, &geo, 2), with_padding);
+        let _ = sample_rows(&src[..10], &geo, 1); // short source: no panic
     }
 
     #[test]

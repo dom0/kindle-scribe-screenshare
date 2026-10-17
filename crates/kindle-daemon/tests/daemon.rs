@@ -49,6 +49,10 @@ impl Screen for FakeScreen {
         Ok(*self.geo.lock().unwrap())
     }
 
+    fn probe(&self, row_step: usize) -> u64 {
+        kindle_daemon::fb::sample_rows(&self.buf.lock().unwrap(), &self.geo.lock().unwrap(), row_step)
+    }
+
     fn copy_into(&self, dst: &mut Frame, rect: Rect) {
         copy_rect(&self.buf.lock().unwrap(), &self.geo.lock().unwrap(), dst, rect);
     }
@@ -60,17 +64,20 @@ type Action = Box<dyn FnOnce()>;
 struct FakePen {
     drains: usize,
     script: Vec<(usize, Vec<InputEvent>, Option<Action>)>,
+    /// Drain numbers after which a finger touch is reported.
+    touches: Vec<usize>,
 }
 
 impl FakePen {
     fn silent() -> FakePen {
-        FakePen { drains: 0, script: Vec::new() }
+        FakePen { drains: 0, script: Vec::new(), touches: Vec::new() }
     }
 }
 
 impl PenInput for FakePen {
     fn wait(&mut self, timeout: Duration) -> io::Result<()> {
-        if !self.script.iter().any(|(at, _, _)| *at == self.drains + 1) {
+        let next = self.drains + 1;
+        if !self.script.iter().any(|(at, _, _)| *at == next) && !self.touches.contains(&next) {
             std::thread::sleep(timeout);
         }
         Ok(())
@@ -90,6 +97,10 @@ impl PenInput for FakePen {
             }
         }
         Ok(())
+    }
+
+    fn take_touch(&mut self) -> io::Result<bool> {
+        Ok(self.touches.contains(&self.drains))
     }
 }
 
@@ -176,6 +187,7 @@ fn pen_movement_sends_only_window_tiles() {
     };
     let mut pen = FakePen {
         drains: 0,
+        touches: Vec::new(),
         script: vec![(
             2,
             pen_near_at(4200, 5040),
@@ -253,6 +265,7 @@ fn rotation_while_active_forces_full_before_any_window() {
     };
     let mut pen = FakePen {
         drains: 0,
+        touches: Vec::new(),
         script: vec![
             (2, pen_near_at(4200, 5040), None),
             (3, Vec::new(), Some(Box::new(move || *geo.lock().unwrap() = LANDSCAPE))),
@@ -278,11 +291,58 @@ fn hovering_pen_sends_pointer_then_hides_on_touch() {
         ..Default::default()
     };
     let touch = vec![InputEvent { kind: 1, code: 330, value: 1 }, InputEvent { kind: 0, code: 0, value: 0 }];
-    let mut pen = FakePen { drains: 0, script: vec![(2, pen_near_at(4200, 5040), None), (4, touch, None)] };
+    let mut pen = FakePen { drains: 0, touches: Vec::new(), script: vec![(2, pen_near_at(4200, 5040), None), (4, touch, None)] };
     let mut out = Vec::new();
     run_daemon(&mut FakeScreen::new(white_buffer()), &mut pen, &mut out, &commands(false), &config(sched, 5)).unwrap();
     let pens: Vec<Message> = decode(&out).into_iter().filter(|m| matches!(m, Message::Pen { .. })).collect();
     assert_eq!(pens.first(), Some(&Message::Pen { x: 500, y: 600, phase: PenPhase::Hover }), "{pens:?}");
     let touched = pens.iter().position(|m| matches!(m, Message::Pen { phase: PenPhase::Touching, .. })).expect("no touch");
     assert!(pens[touched..].iter().all(|m| !matches!(m, Message::Pen { phase: PenPhase::Hover, .. })), "{pens:?}");
+}
+
+/// Keeps the bytes and the instant of each flush (one per send).
+struct Recorder {
+    bytes: Vec<u8>,
+    flushes: Vec<(Instant, usize)>,
+}
+
+impl Write for Recorder {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.flushes.push((Instant::now(), self.bytes.len()));
+        Ok(())
+    }
+}
+
+#[test]
+fn touch_then_page_change_sends_full_within_150ms() {
+    let buf = white_buffer();
+    let page_buf = Arc::clone(&buf);
+    let changed_at = Arc::new(Mutex::new(None));
+    let mark = Arc::clone(&changed_at);
+    let sched = SchedulerConfig {
+        full_interval_idle: Duration::from_secs(10),
+        full_interval_active: Duration::from_secs(10),
+        ..Default::default()
+    };
+    let new_page: Action = Box::new(move || {
+        let mut b = page_buf.lock().unwrap();
+        for y in 300..900 {
+            b[y * 1872 + 100..y * 1872 + 1700].fill(0);
+        }
+        *mark.lock().unwrap() = Some(Instant::now());
+    });
+    let mut pen = FakePen { drains: 0, script: vec![(5, Vec::new(), Some(new_page))], touches: vec![2] };
+    let mut rec = Recorder { bytes: Vec::new(), flushes: Vec::new() };
+    let start = Instant::now();
+    run_daemon(&mut FakeScreen::new(buf), &mut pen, &mut rec, &commands(false), &config(sched, 2)).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(2), "the page change waited for the 10 s full scan");
+    let changed = changed_at.lock().unwrap().expect("page never changed");
+    let (sent_at, _) = rec.flushes[1];
+    assert!(sent_at.duration_since(changed) < Duration::from_millis(150), "{:?}", sent_at.duration_since(changed));
+    let second = frames(&decode(&rec.bytes[rec.flushes[0].1..]));
+    assert!(second[0].contains(&(128, 320)), "page tiles missing: {:?}", &second[0][..second[0].len().min(5)]);
 }

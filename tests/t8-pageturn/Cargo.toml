@@ -1,0 +1,13 @@
+[package]
+name = "t8-pageturn"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+kindle-daemon = { path = "../../crates/kindle-daemon" }
+sender = { path = "../../crates/sender" }
+libc = "0.2"
+
+[profile.release]
+strip = true

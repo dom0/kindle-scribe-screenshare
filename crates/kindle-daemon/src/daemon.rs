@@ -18,6 +18,8 @@ pub trait Screen {
     fn refresh(&mut self) -> io::Result<FbGeometry>;
     /// Cheap read of the current geometry (no remap), checked every tick.
     fn current(&mut self) -> io::Result<FbGeometry>;
+    /// Hash of one row in `row_step`, to notice that the screen changed.
+    fn probe(&self, row_step: usize) -> u64;
     fn copy_into(&self, dst: &mut Frame, rect: Rect);
 }
 
@@ -25,7 +27,15 @@ pub trait PenInput {
     /// Waits up to `timeout`, returning early when pen events are pending.
     fn wait(&mut self, timeout: Duration) -> io::Result<()>;
     fn drain(&mut self, tracker: &mut PenTracker) -> io::Result<()>;
+    /// True if a finger touched the screen since the last call.
+    fn take_touch(&mut self) -> io::Result<bool> {
+        Ok(false)
+    }
 }
+
+/// Rows skipped between two sampled rows when probing for a page change
+/// (~3 ms per probe on the Kindle, T8).
+const PROBE_ROW_STEP: usize = 16;
 
 pub struct DaemonConfig {
     pub tile: usize,
@@ -51,6 +61,7 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
     let mut next_tick = Instant::now();
     let mut was_active = false;
     let mut last_phase = PenPhase::Far;
+    let mut last_probe: Option<u64> = None;
     let mut frames = 0u64;
     while cfg.max_frames.is_none_or(|max| frames < max) {
         if commands.closed.load(Ordering::SeqCst) {
@@ -64,6 +75,15 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
             pen.wait(next_tick - now)?;
         }
         pen.drain(&mut tracker)?;
+        if pen.take_touch()? {
+            // A finger: probe for a page change instead of waiting up to a
+            // second for the next full scan.
+            let now = Instant::now();
+            if scheduler.touched(now) {
+                last_probe = None;
+            }
+            next_tick = next_tick.min(scheduler.next_deadline(now));
+        }
         // The pen reports ~360 times a second: between ticks its positions
         // only accumulate. A pen arriving while idle is served at once.
         let pen_arrived = tracker.state().near && !was_active;
@@ -94,7 +114,7 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
             last_phase = phase;
         }
         let plan = scheduler.plan(now, tracker.state().near, pen_rect, need_full, geo.width, geo.height);
-        match plan {
+        let sent = match plan {
             Plan::Full => {
                 let fresh = screen.refresh()?;
                 if (fresh.width, fresh.height, fresh.stride) != (geo.width, geo.height, geo.stride) {
@@ -103,15 +123,30 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
                 geo = fresh;
                 screen.copy_into(&mut frame, Rect::full(geo.width, geo.height));
                 session.send(&frame, Rotation::R0, Region::Full, &mut out)?;
+                true
             }
             Plan::Window(rect) => {
                 let aligned = align_to_tiles(rect, cfg.tile, geo.width, geo.height);
                 screen.copy_into(&mut frame, aligned);
                 session.send(&frame, Rotation::R0, Region::Rect(aligned), &mut out)?;
+                true
             }
-            Plan::Nothing => session.send(&frame, Rotation::R0, Region::Nothing, &mut out)?,
+            Plan::Probe => {
+                let hash = screen.probe(PROBE_ROW_STEP);
+                if last_probe.is_some_and(|previous| previous != hash) {
+                    scheduler.probe_changed(now);
+                }
+                last_probe = Some(hash);
+                false
+            }
+            Plan::Nothing => {
+                session.send(&frame, Rotation::R0, Region::Nothing, &mut out)?;
+                true
+            }
+        };
+        if sent {
+            frames += 1;
         }
-        frames += 1;
         let after = Instant::now();
         was_active = scheduler.is_active(after);
         next_tick = scheduler.next_deadline(after);

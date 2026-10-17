@@ -23,6 +23,9 @@ struct Args {
     fb: PathBuf,
     #[arg(long, default_value = "/dev/input/stylus")]
     pen: PathBuf,
+    /// Touchscreen, watched to show page turns quickly
+    #[arg(long, default_value = "/dev/input/touch")]
+    touch: PathBuf,
     /// Print the framebuffer geometry and pen ranges, then exit.
     #[arg(long)]
     probe: bool,
@@ -32,6 +35,9 @@ fn run(args: Args) -> io::Result<()> {
     let mut screen = FbDevice::open(&args.fb)?;
     let mut pen = EvdevPen::open(&args.pen)?;
     let ranges = pen.ranges()?;
+    if let Err(e) = pen.open_touch(&args.touch) {
+        eprintln!("kindle-daemon: touch non disponibile ({e}): i cambi pagina compariranno più lentamente");
+    }
     if args.probe {
         println!("geometry: {:?}", screen.geometry());
         println!("pen ranges: max_x {} max_y {}", ranges.max_x, ranges.max_y);
