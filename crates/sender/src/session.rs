@@ -1,0 +1,258 @@
+use std::io::{self, Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use protocol::{Message, Rotation, VERSION, read_message, write_message};
+
+use crate::{Frame, TileDiffer};
+
+/// Where the screen comes from: the fake Kindle draws into its frame, the
+/// daemon copies the framebuffer into it. The source owns the buffer.
+pub trait FrameSource {
+    fn capture(&mut self) -> &Frame;
+    fn rotation(&self) -> Rotation;
+}
+
+/// One client connection: what has been sent so far and what changed since.
+pub struct Session {
+    tile: usize,
+    differ: Option<TileDiffer>,
+    geometry: Option<(usize, usize, Rotation)>,
+    hello_sent: bool,
+    seq: u32,
+}
+
+impl Session {
+    pub fn new(tile: usize) -> Session {
+        Session { tile, differ: None, geometry: None, hello_sent: false, seq: 0 }
+    }
+
+    /// Makes the next tick send every tile again.
+    pub fn request_keyframe(&mut self) {
+        if let Some(differ) = &mut self.differ {
+            differ.reset();
+        }
+    }
+
+    /// One capture → diff → send cycle, ending with `FrameEnd` and a flush.
+    pub fn tick<W: Write>(&mut self, source: &mut dyn FrameSource, out: &mut W) -> io::Result<()> {
+        if !self.hello_sent {
+            write_message(out, &Message::Hello { version: VERSION })?;
+            self.hello_sent = true;
+        }
+        let rotation = source.rotation();
+        let frame = source.capture();
+        let geometry = (frame.width, frame.height, rotation);
+        if self.geometry != Some(geometry) {
+            let too_big = || io::Error::new(io::ErrorKind::InvalidInput, "frame too large");
+            write_message(
+                out,
+                &Message::Geometry {
+                    width: u16::try_from(frame.width).map_err(|_| too_big())?,
+                    height: u16::try_from(frame.height).map_err(|_| too_big())?,
+                    rotation,
+                },
+            )?;
+            let same_size = self.geometry.is_some_and(|(w, h, _)| (w, h) == (frame.width, frame.height));
+            match &mut self.differ {
+                Some(differ) if same_size => differ.reset(),
+                _ => self.differ = Some(TileDiffer::new(frame.width, frame.height, self.tile)),
+            }
+            self.geometry = Some(geometry);
+        }
+        let differ = self.differ.as_mut().expect("differ exists once geometry is sent");
+        for tile in differ.diff(frame) {
+            write_message(out, &Message::Tile(tile))?;
+        }
+        write_message(out, &Message::FrameEnd { seq: self.seq })?;
+        self.seq = self.seq.wrapping_add(1);
+        out.flush()
+    }
+}
+
+/// Reads client commands on a background thread; the returned flag is set
+/// on every `RequestKeyframe`. The thread ends at EOF or on any error.
+pub fn spawn_command_reader<R: Read + Send + 'static>(mut input: R) -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&flag);
+    std::thread::spawn(move || {
+        while let Ok(msg) = read_message(&mut input) {
+            if msg == Message::RequestKeyframe {
+                seen.store(true, Ordering::SeqCst);
+            }
+        }
+    });
+    flag
+}
+
+pub struct RunConfig {
+    pub tile: usize,
+    pub fps: u32,
+    /// Stop after this many ticks (tests, fake Kindle); `None` runs forever.
+    pub max_frames: Option<u64>,
+}
+
+/// Runs a session at `cfg.fps` until `max_frames` or until writing fails
+/// (the client went away: broken pipe).
+pub fn run<W: Write, R: Read + Send + 'static>(
+    source: &mut dyn FrameSource,
+    mut out: W,
+    input: R,
+    cfg: &RunConfig,
+) -> io::Result<()> {
+    let keyframe = spawn_command_reader(input);
+    let mut session = Session::new(cfg.tile);
+    let period = Duration::from_secs_f64(1.0 / f64::from(cfg.fps.max(1)));
+    let mut next = Instant::now();
+    let mut frames = 0u64;
+    while cfg.max_frames.is_none_or(|max| frames < max) {
+        if keyframe.swap(false, Ordering::SeqCst) {
+            session.request_keyframe();
+        }
+        session.tick(source, &mut out)?;
+        frames += 1;
+        next += period;
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        } else {
+            next = now; // running late: don't try to catch up with a burst
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::Tile;
+    use std::io::{self, Cursor, Write};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    struct StaticSource {
+        frame: Frame,
+        rotation: Rotation,
+    }
+
+    impl StaticSource {
+        fn new() -> Self {
+            StaticSource { frame: Frame::new(128, 64, 130, 255), rotation: Rotation::R0 }
+        }
+    }
+
+    impl FrameSource for StaticSource {
+        fn capture(&mut self) -> &Frame {
+            &self.frame
+        }
+        fn rotation(&self) -> Rotation {
+            self.rotation
+        }
+    }
+
+    fn decode_all(bytes: &[u8]) -> Vec<Message> {
+        let mut cursor = Cursor::new(bytes);
+        let mut out = Vec::new();
+        loop {
+            match read_message(&mut cursor) {
+                Ok(m) => out.push(m),
+                Err(protocol::ProtocolError::Eof) => return out,
+                Err(e) => panic!("decode: {e}"),
+            }
+        }
+    }
+
+    fn tick(session: &mut Session, source: &mut StaticSource) -> Vec<Message> {
+        let mut out = Vec::new();
+        session.tick(source, &mut out).unwrap();
+        decode_all(&out)
+    }
+
+    fn tile_x(m: &Message) -> Option<u16> {
+        match m {
+            Message::Tile(Tile { x, .. }) => Some(*x),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn first_tick_sends_hello_geometry_keyframe_frameend() {
+        let msgs = tick(&mut Session::new(64), &mut StaticSource::new());
+        assert_eq!(msgs.len(), 5);
+        assert_eq!(msgs[0], Message::Hello { version: 1 });
+        assert_eq!(msgs[1], Message::Geometry { width: 128, height: 64, rotation: Rotation::R0 });
+        assert_eq!(tile_x(&msgs[2]), Some(0));
+        assert_eq!(tile_x(&msgs[3]), Some(64));
+        assert_eq!(msgs[4], Message::FrameEnd { seq: 0 });
+    }
+
+    #[test]
+    fn second_tick_without_changes_sends_only_frameend() {
+        let (mut session, mut source) = (Session::new(64), StaticSource::new());
+        tick(&mut session, &mut source);
+        assert_eq!(tick(&mut session, &mut source), vec![Message::FrameEnd { seq: 1 }]);
+    }
+
+    #[test]
+    fn rotation_change_resends_geometry_and_keyframe() {
+        let (mut session, mut source) = (Session::new(64), StaticSource::new());
+        tick(&mut session, &mut source);
+        source.rotation = Rotation::R90;
+        let msgs = tick(&mut session, &mut source);
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[0], Message::Geometry { width: 128, height: 64, rotation: Rotation::R90 });
+        assert!(tile_x(&msgs[1]).is_some() && tile_x(&msgs[2]).is_some());
+        assert!(matches!(msgs[3], Message::FrameEnd { .. }));
+    }
+
+    #[test]
+    fn request_keyframe_resends_all_tiles() {
+        let (mut session, mut source) = (Session::new(64), StaticSource::new());
+        tick(&mut session, &mut source);
+        session.request_keyframe();
+        let msgs = tick(&mut session, &mut source);
+        assert_eq!(msgs.len(), 3);
+        assert!(tile_x(&msgs[0]).is_some() && tile_x(&msgs[1]).is_some());
+        assert!(matches!(msgs[2], Message::FrameEnd { .. }));
+    }
+
+    #[test]
+    fn command_reader_sets_flag() {
+        let mut input = Vec::new();
+        write_message(&mut input, &Message::RequestKeyframe).unwrap();
+        let flag = spawn_command_reader(Cursor::new(input));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !flag.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "flag not set within 1 s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn run_stops_after_max_frames() {
+        let mut out = Vec::new();
+        let cfg = RunConfig { tile: 64, fps: 1000, max_frames: Some(3) };
+        run(&mut StaticSource::new(), &mut out, io::empty(), &cfg).unwrap();
+        let ends = decode_all(&out).iter().filter(|m| matches!(m, Message::FrameEnd { .. })).count();
+        assert_eq!(ends, 3);
+    }
+
+    struct BrokenWriter;
+
+    impl Write for BrokenWriter {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn run_returns_error_on_broken_writer() {
+        let cfg = RunConfig { tile: 64, fps: 1000, max_frames: None };
+        let err = run(&mut StaticSource::new(), BrokenWriter, io::empty(), &cfg).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+    }
+}

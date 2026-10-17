@@ -6,3 +6,6 @@ mod tiles;
 
 pub use frame::Frame;
 pub use tiles::TileDiffer;
+mod session;
+
+pub use session::{FrameSource, RunConfig, Session, run, spawn_command_reader};
