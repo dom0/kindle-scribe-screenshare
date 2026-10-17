@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Kindle Scribe Screenshare</title>
+  <!-- tablet -->
+  <rect x="20" y="6" width="88" height="116" rx="12" fill="#2b2b2b"/>
+  <rect x="28" y="14" width="72" height="100" rx="4" fill="#f4f1ea"/>
+  <!-- notebook lines -->
+  <g stroke="#cbc5b8" stroke-width="2" stroke-linecap="round">
+    <line x1="35" y1="38" x2="93" y2="38"/>
+    <line x1="35" y1="56" x2="93" y2="56"/>
+    <line x1="35" y1="74" x2="93" y2="74"/>
+    <line x1="35" y1="92" x2="93" y2="92"/>
+  </g>
+  <!-- handwriting -->
+  <path d="M36 52 C 42 38, 47 60, 53 47 S 63 40, 67 52 S 75 58, 78 48" fill="none" stroke="#1f1f1f" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M36 70 C 44 62, 50 74, 58 66" fill="none" stroke="#1f1f1f" stroke-width="4" stroke-linecap="round"/>
+  <!-- laser pointer -->
+  <circle cx="86" cy="64" r="7" fill="#e53935" stroke="#ffffff" stroke-width="2.5"/>
+</svg>
