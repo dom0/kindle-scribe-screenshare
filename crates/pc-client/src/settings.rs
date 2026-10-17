@@ -122,8 +122,8 @@ pub fn settings_contents(ui: &mut egui::Ui, form: &mut SettingsForm, home: Optio
     // Buttons first, in a bottom panel, so a long key or error cannot push
     // them out of the window; the rest scrolls.
     let buttons = egui::Panel::bottom("settings_buttons")
+        .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(8))
         .show(ui, |ui| {
-            ui.add_space(4.0);
             // Dialog style, bottom right: «Annulla  Salva».
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let save = ui.button("Salva");
@@ -299,7 +299,7 @@ pub(crate) mod tests {
         }
         assert!(buttons.is_positive(), "buttons not laid out: {buttons:?}");
         assert!(screen.max.x - buttons.max.x <= 16.0, "Salva/Annulla not at the right edge: {buttons:?}");
-        assert!(screen.max.y - buttons.max.y <= 16.0, "Salva/Annulla not at the bottom: {buttons:?}");
+        assert!((8.0..=16.0).contains(&(screen.max.y - buttons.max.y)), "Salva/Annulla not 8 px from the bottom: {buttons:?}");
     }
 
     #[test]

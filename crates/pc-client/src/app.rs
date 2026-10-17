@@ -124,8 +124,8 @@ pub fn info_contents(ui: &mut egui::Ui, config_file: &Path) -> (bool, egui::Rect
     let mut close = false;
     // Dialog style: the button in its own bar, bottom right.
     let button = egui::Panel::bottom("info_buttons")
+        .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(8))
         .show(ui, |ui| {
-            ui.add_space(4.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let response = ui.button("Chiudi");
                 close = response.clicked();
@@ -518,7 +518,7 @@ mod tests {
         }
         assert!(button.is_positive(), "button not laid out: {button:?}");
         assert!(screen.max.x - button.max.x <= 16.0, "Chiudi not at the right edge: {button:?}");
-        assert!(screen.max.y - button.max.y <= 16.0, "Chiudi not at the bottom: {button:?}");
+        assert!((8.0..=16.0).contains(&(screen.max.y - button.max.y)), "Chiudi not 8 px from the bottom: {button:?}");
     }
 
     #[test]
