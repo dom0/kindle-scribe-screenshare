@@ -1,0 +1,4 @@
+//! Kindle-side daemon: reads the pen and the framebuffer, sends tiles.
+
+pub mod mapping;
+pub mod pen;
