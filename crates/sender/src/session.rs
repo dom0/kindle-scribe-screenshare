@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use protocol::{Message, Rotation, VERSION, read_message, write_message};
 
-use crate::{Frame, TileDiffer};
+use crate::{Frame, Region, TileDiffer};
 
 /// Where the screen comes from: the fake Kindle draws into its frame, the
 /// daemon copies the framebuffer into it. The source owns the buffer.
@@ -20,31 +20,44 @@ pub struct Session {
     differ: Option<TileDiffer>,
     geometry: Option<(usize, usize, Rotation)>,
     hello_sent: bool,
+    keyframe_pending: bool,
     seq: u32,
 }
 
 impl Session {
     pub fn new(tile: usize) -> Session {
-        Session { tile, differ: None, geometry: None, hello_sent: false, seq: 0 }
+        Session { tile, differ: None, geometry: None, hello_sent: false, keyframe_pending: false, seq: 0 }
     }
 
-    /// Makes the next tick send every tile again.
+    /// Makes the next full send carry every tile again.
     pub fn request_keyframe(&mut self) {
-        if let Some(differ) = &mut self.differ {
-            differ.reset();
-        }
+        self.keyframe_pending = true;
     }
 
-    /// One capture → diff → send cycle, ending with `FrameEnd` and a flush.
+    /// True until the first send and after `request_keyframe`, until a full
+    /// send: the caller must then capture the whole screen.
+    pub fn needs_full(&self) -> bool {
+        !self.hello_sent || self.keyframe_pending
+    }
+
+    /// One capture → diff → send cycle over the whole frame.
     pub fn tick<W: Write>(&mut self, source: &mut dyn FrameSource, out: &mut W) -> io::Result<()> {
+        let rotation = source.rotation();
+        self.send(source.capture(), rotation, Region::Full, out)
+    }
+
+    /// Sends what changed in `region` of `frame`, then `FrameEnd`, then
+    /// flushes. A region other than `Full` is treated as `Full` while a full
+    /// capture is needed or when the geometry changed.
+    pub fn send<W: Write>(&mut self, frame: &Frame, rotation: Rotation, region: Region, out: &mut W) -> io::Result<()> {
+        let needs_full = self.needs_full();
         if !self.hello_sent {
             write_message(out, &Message::Hello { version: VERSION })?;
             self.hello_sent = true;
         }
-        let rotation = source.rotation();
-        let frame = source.capture();
         let geometry = (frame.width, frame.height, rotation);
-        if self.geometry != Some(geometry) {
+        let geometry_changed = self.geometry != Some(geometry);
+        if geometry_changed {
             let too_big = || io::Error::new(io::ErrorKind::InvalidInput, "frame too large");
             write_message(
                 out,
@@ -61,8 +74,18 @@ impl Session {
             }
             self.geometry = Some(geometry);
         }
+        let region = if needs_full || geometry_changed { Region::Full } else { region };
         let differ = self.differ.as_mut().expect("differ exists once geometry is sent");
-        for tile in differ.diff(frame) {
+        if region == Region::Full && self.keyframe_pending {
+            differ.reset();
+            self.keyframe_pending = false;
+        }
+        let tiles = match region {
+            Region::Full => differ.diff(frame),
+            Region::Rect(rect) => differ.diff_region(frame, rect),
+            Region::Nothing => Vec::new(),
+        };
+        for tile in tiles {
             write_message(out, &Message::Tile(tile))?;
         }
         write_message(out, &Message::FrameEnd { seq: self.seq })?;
@@ -138,6 +161,7 @@ pub fn run<W: Write, R: Read + Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Region;
     use protocol::Tile;
     use std::io::{self, Cursor, Write};
     use std::sync::atomic::Ordering;
@@ -227,6 +251,41 @@ mod tests {
         assert_eq!(msgs.len(), 3);
         assert!(tile_x(&msgs[0]).is_some() && tile_x(&msgs[1]).is_some());
         assert!(matches!(msgs[2], Message::FrameEnd { .. }));
+    }
+
+    #[test]
+    fn send_nothing_is_heartbeat_only() {
+        let (mut session, mut source) = (Session::new(64), StaticSource::new());
+        tick(&mut session, &mut source);
+        let mut out = Vec::new();
+        session.send(&source.frame, Rotation::R0, Region::Nothing, &mut out).unwrap();
+        assert_eq!(decode_all(&out), vec![Message::FrameEnd { seq: 1 }]);
+    }
+
+    #[test]
+    fn needs_full_until_first_send_and_after_keyframe_request() {
+        let (mut session, mut source) = (Session::new(64), StaticSource::new());
+        assert!(session.needs_full());
+        tick(&mut session, &mut source);
+        assert!(!session.needs_full());
+        session.request_keyframe();
+        assert!(session.needs_full());
+        tick(&mut session, &mut source);
+        assert!(!session.needs_full());
+    }
+
+    #[test]
+    fn region_send_while_full_needed_is_treated_as_full() {
+        let (mut session, source) = (Session::new(64), StaticSource::new());
+        let mut out = Vec::new();
+        let tiny = Region::Rect(crate::Rect { x: 0, y: 0, w: 1, h: 1 });
+        session.send(&source.frame, Rotation::R0, tiny, &mut out).unwrap();
+        let msgs = decode_all(&out);
+        assert_eq!(msgs.len(), 5);
+        assert_eq!(msgs[0], Message::Hello { version: 1 });
+        assert_eq!(msgs[1], Message::Geometry { width: 128, height: 64, rotation: Rotation::R0 });
+        assert!(tile_x(&msgs[2]).is_some() && tile_x(&msgs[3]).is_some());
+        assert_eq!(msgs[4], Message::FrameEnd { seq: 0 });
     }
 
     #[test]
