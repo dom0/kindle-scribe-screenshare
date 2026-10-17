@@ -8,3 +8,4 @@ pub mod app;
 pub mod kindle;
 pub mod config;
 pub mod keys;
+pub mod sshdiag;

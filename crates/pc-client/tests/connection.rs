@@ -32,7 +32,7 @@ fn sh(script: String) -> Vec<String> {
 }
 
 fn shared() -> Arc<Mutex<Shared>> {
-    Arc::new(Mutex::new(Shared { canvas: Canvas::new(), status: Status::Connecting }))
+    Arc::new(Mutex::new(Shared { canvas: Canvas::new(), status: Status::Connecting, last_error: None }))
 }
 
 fn wait_for(shared: &Arc<Mutex<Shared>>, timeout: Duration, pred: impl Fn(&Shared) -> bool) -> bool {
@@ -231,4 +231,15 @@ fn client_pings_the_daemon_while_frames_arrive() {
         }
     }
     assert_eq!(pings, 1, "one FrameEnd → one ping");
+}
+
+#[test]
+fn ssh_like_failure_is_explained() {
+    let state = shared();
+    let script = "echo 'ssh: connect to host 1.2.3.4 port 2022: Connection refused' >&2; exit 255".to_string();
+    let _conn = spawn(sh(script), Arc::clone(&state), Box::new(|| {}));
+    assert!(wait_for(&state, Duration::from_secs(3), disconnected));
+    assert_eq!(reason(&state), "il Kindle rifiuta la connessione: avvia Dropbear SSH sul Kindle");
+    let last = state.lock().unwrap().last_error.clone().unwrap_or_default();
+    assert!(last.contains("Connection refused"), "last_error: {last:?}");
 }

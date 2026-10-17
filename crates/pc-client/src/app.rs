@@ -85,7 +85,7 @@ pub struct ViewerApp {
 
 impl ViewerApp {
     pub fn new(ctx: &egui::Context, command: Vec<String>, crop: Option<Crop>) -> ViewerApp {
-        let shared = Arc::new(Mutex::new(Shared { canvas: Canvas::new(), status: Status::Connecting }));
+        let shared = Arc::new(Mutex::new(Shared { canvas: Canvas::new(), status: Status::Connecting, last_error: None }));
         let repaint = ctx.clone();
         let connection = connection::spawn(command, Arc::clone(&shared), Box::new(move || repaint.request_repaint()));
         ViewerApp { shared, crop, texture: None, generation: 0, _connection: connection }
