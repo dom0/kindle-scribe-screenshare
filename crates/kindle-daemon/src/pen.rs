@@ -24,7 +24,9 @@ pub struct InputEvent {
 
 /// Whole events in `buf`; a trailing partial event is ignored.
 pub fn parse_events(buf: &[u8]) -> Vec<InputEvent> {
-    buf.chunks_exact(EVENT_SIZE)
+    buf.as_chunks::<EVENT_SIZE>()
+        .0
+        .iter()
         .map(|e| InputEvent {
             kind: u16::from_ne_bytes([e[TIME_BYTES], e[TIME_BYTES + 1]]),
             code: u16::from_ne_bytes([e[TIME_BYTES + 2], e[TIME_BYTES + 3]]),

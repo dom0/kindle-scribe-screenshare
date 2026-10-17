@@ -166,15 +166,38 @@ fn session(
     let activity = Activity::new();
     let reason = std::thread::scope(|scope| {
         let watchdog = scope.spawn(|| watchdog(child_id, &activity, timeouts));
-        let reason = read_loop(&mut child, shared, notify, attempt, &activity);
+        let end = read_loop(&mut child, shared, notify, attempt, &activity);
         activity.done.store(true, Ordering::SeqCst);
         let _ = watchdog.join();
-        activity.fired.lock().unwrap().take().unwrap_or(reason)
+        (activity.fired.lock().unwrap().take(), end)
     });
     kill_group(child_id);
     *pid.lock().unwrap() = None;
-    let _ = child.wait();
-    reason
+    let status = child.wait();
+    match reason {
+        (Some(watchdog), _) => watchdog,
+        // A command that ends before Hello (ssh could not connect, daemon
+        // missing): its exit code says more than "connection closed".
+        (None, End { hello: false, eof: true, .. }) => match status.ok().and_then(|s| s.code()) {
+            Some(code) => format!("il comando è terminato prima di rispondere (codice {code})"),
+            None => "il comando è stato terminato da un segnale prima di rispondere".into(),
+        },
+        (None, end) => end.reason,
+    }
+}
+
+/// How a read loop ended.
+struct End {
+    reason: String,
+    hello: bool,
+    /// The stream ended cleanly (EOF between messages).
+    eof: bool,
+}
+
+impl End {
+    fn from_error(e: ProtocolError, hello: bool) -> End {
+        End { eof: matches!(e, ProtocolError::Eof), reason: describe(e), hello }
+    }
 }
 
 fn read_loop(
@@ -183,35 +206,45 @@ fn read_loop(
     notify: &dyn Fn(),
     attempt: &mut u32,
     activity: &Activity,
-) -> String {
+) -> End {
     let mut stdin = child.stdin.take();
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
+    let mismatch = |reason: String| End { reason, hello: false, eof: false };
     match read_message(&mut stdout) {
         Ok(Message::Hello { version }) if version == VERSION => {}
         Ok(Message::Hello { version }) => {
-            return format!("versione protocollo incompatibile: il Kindle usa la {version}, il client la {VERSION}");
+            return mismatch(format!(
+                "versione protocollo incompatibile: il Kindle usa la {version}, il client la {VERSION}"
+            ));
         }
-        Ok(_) => return "versione protocollo incompatibile: primo messaggio inatteso".into(),
-        Err(e) => return describe(e),
+        Ok(_) => return mismatch("versione protocollo incompatibile: primo messaggio inatteso".into()),
+        Err(e) => return End::from_error(e, false),
     }
     activity.touch();
     activity.hello.store(true, Ordering::SeqCst);
-    *attempt = 0;
     set_status(shared, Status::Connected, notify);
+    let mut last_keyframe_request: Option<Instant> = None;
     loop {
         let msg = match read_message(&mut stdout) {
             Ok(msg) => msg,
-            Err(e) => return describe(e),
+            Err(e) => return End::from_error(e, true),
         };
         activity.touch();
         let applied = shared.lock().unwrap().canvas.apply(&msg);
         if let Err(e) = applied {
-            eprintln!("pc-client: messaggio scartato ({e:?}), chiedo un keyframe");
-            if let Some(input) = stdin.as_mut() {
-                let _ = write_message(input, &Message::RequestKeyframe).and_then(|()| input.flush());
+            // At most one request (and one log line) per second.
+            if last_keyframe_request.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+                last_keyframe_request = Some(Instant::now());
+                eprintln!("pc-client: messaggio scartato ({e:?}), chiedo un keyframe");
+                if let Some(input) = stdin.as_mut() {
+                    let _ = write_message(input, &Message::RequestKeyframe).and_then(|()| input.flush());
+                }
             }
         }
         if matches!(msg, Message::FrameEnd { .. }) {
+            // Only a session that delivers frames resets the backoff: a
+            // daemon dying right after Hello keeps backing off.
+            *attempt = 0;
             notify();
         }
     }
