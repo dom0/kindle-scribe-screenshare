@@ -2,6 +2,7 @@
 //! status overlay while not connected.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,7 @@ use crate::config;
 use crate::connection::{self, Connection, Shared, Status};
 use crate::layout::{Crop, place, source_to_window};
 use crate::menu::status_badge;
-use crate::settings::{FormAction, SettingsForm, settings_contents};
+use crate::settings::{FormAction, SettingsForm, SettingsWindow, settings_viewport_id, show_settings};
 use crate::target::{Source, Startup, startup};
 
 const BACKGROUND: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
@@ -104,6 +105,29 @@ impl AppSetup {
     }
 }
 
+/// The Info window, deferred like the settings (see `show_settings`); sets
+/// `closed` for the main window's next frame.
+pub fn show_info(ctx: &egui::Context, closed: &Arc<AtomicBool>, config_file: PathBuf) {
+    let closed = Arc::clone(closed);
+    let builder = ViewportBuilder::default().with_title("Informazioni").with_inner_size([400.0, 220.0]);
+    ctx.show_viewport_deferred(ViewportId::from_hash_of("info"), builder, move |ui, _| {
+        let mut close = false;
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.heading("Kindle Scribe Screenshare");
+            ui.label(format!("Versione {}", env!("CARGO_PKG_VERSION")));
+            ui.label("Mostra in tempo reale lo schermo del Kindle Scribe in una finestra da condividere in call.");
+            ui.label(format!("Protocollo v{}", protocol::VERSION));
+            ui.label(format!("Impostazioni: {}", config_file.display()));
+            ui.add_space(8.0);
+            close = ui.button("Chiudi").clicked();
+        });
+        if close || ui.ctx().input(|i| i.viewport().close_requested()) {
+            closed.store(true, Ordering::SeqCst);
+            ui.ctx().request_repaint_of(ViewportId::ROOT);
+        }
+    });
+}
+
 /// Canvas notice while the settings are missing or broken.
 pub fn settings_notice(invalid: bool) -> &'static str {
     if invalid {
@@ -123,8 +147,9 @@ pub struct ViewerApp {
     manual_disconnect: bool,
     /// Why there is no connection (no terminal when started from the icon).
     notice: Option<String>,
-    settings: Option<SettingsForm>,
-    info_open: bool,
+    settings: Option<Arc<Mutex<SettingsWindow>>>,
+    /// Open Info window; the flag is set when it asks to close.
+    info: Option<Arc<AtomicBool>>,
 }
 
 impl ViewerApp {
@@ -140,7 +165,7 @@ impl ViewerApp {
             manual_disconnect: false,
             notice: None,
             settings: None,
-            info_open: false,
+            info: None,
         };
         app.connect();
         app
@@ -197,18 +222,29 @@ impl ViewerApp {
         if let Some(home) = &self.setup.home {
             form.refresh_public_key(home);
         }
-        self.settings = Some(form);
+        self.settings = Some(Arc::new(Mutex::new(SettingsWindow::new(form))));
     }
 
     fn save_settings(&mut self) {
-        let Some(form) = self.settings.as_mut() else {
+        let Some(window) = self.settings.clone() else {
             return;
         };
-        let Some(cfg) = form.submit(self.setup.home.as_deref()) else {
-            return;
+        let saved = {
+            let form = &mut window.lock().unwrap().form;
+            match form.submit(self.setup.home.as_deref()) {
+                None => false,
+                Some(cfg) => match config::save(&self.setup.config_dir, &cfg) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        form.last_error = Some(format!("salvataggio non riuscito: {e}"));
+                        false
+                    }
+                },
+            }
         };
-        if let Err(e) = config::save(&self.setup.config_dir, &cfg) {
-            form.last_error = Some(format!("salvataggio non riuscito: {e}"));
+        if !saved {
+            // Show the field errors now, not at the window's next event.
+            self.ctx.request_repaint_of(settings_viewport_id());
             return;
         }
         self.settings = None;
@@ -246,7 +282,7 @@ impl ViewerApp {
                     });
                     ui.menu_button("Aiuto", |ui| {
                         if ui.button("Informazioni").clicked() {
-                            self.info_open = true;
+                            self.info = Some(Arc::new(AtomicBool::new(false)));
                             ui.close();
                         }
                     });
@@ -262,47 +298,29 @@ impl ViewerApp {
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
-        let Some(form) = self.settings.as_mut() else {
+        let Some(window) = &self.settings else {
             return;
         };
-        let home = self.setup.home.clone();
-        let builder = ViewportBuilder::default().with_title("Impostazioni").with_inner_size([480.0, 360.0]);
-        let action = ctx.show_viewport_immediate(ViewportId::from_hash_of("settings"), builder, |ui, _| {
-            let (mut action, _) = settings_contents(ui, form, home.as_deref());
-            if ui.ctx().input(|i| i.viewport().close_requested()) {
-                action = FormAction::Cancel;
-            }
-            action
-        });
+        let action = std::mem::replace(&mut window.lock().unwrap().action, FormAction::None);
         match action {
             FormAction::Save => self.save_settings(),
             FormAction::Cancel => self.settings = None,
             FormAction::None => {}
         }
+        if let Some(window) = &self.settings {
+            show_settings(ctx, window, self.setup.home.clone());
+        }
     }
 
     fn info_window(&mut self, ctx: &egui::Context) {
-        if !self.info_open {
+        let Some(closed) = &self.info else {
+            return;
+        };
+        if closed.load(Ordering::SeqCst) {
+            self.info = None;
             return;
         }
-        let config_file = self.setup.config_dir.join("config.toml");
-        let builder = ViewportBuilder::default().with_title("Informazioni").with_inner_size([400.0, 220.0]);
-        let close = ctx.show_viewport_immediate(ViewportId::from_hash_of("info"), builder, |ui, _| {
-            let mut close = false;
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.heading("Kindle Scribe Screenshare");
-                ui.label(format!("Versione {}", env!("CARGO_PKG_VERSION")));
-                ui.label("Mostra in tempo reale lo schermo del Kindle Scribe in una finestra da condividere in call.");
-                ui.label(format!("Protocollo v{}", protocol::VERSION));
-                ui.label(format!("Impostazioni: {}", config_file.display()));
-                ui.add_space(8.0);
-                close = ui.button("Chiudi").clicked();
-            });
-            close || ui.ctx().input(|i| i.viewport().close_requested())
-        });
-        if close {
-            self.info_open = false;
-        }
+        show_info(ctx, closed, self.setup.config_dir.join("config.toml"));
     }
 
     /// Copies changed pixels out under the lock; converts them after.
@@ -470,6 +488,17 @@ mod tests {
     fn invalid_config_has_its_own_notice() {
         assert_eq!(settings_notice(false), "nessun Kindle configurato: apri Kindle → Impostazioni");
         assert_eq!(settings_notice(true), "impostazioni non valide: correggile in Kindle → Impostazioni");
+    }
+
+    #[test]
+    fn info_window_repaints_on_its_own() {
+        let ctx = egui::Context::default();
+        let closed = Arc::new(AtomicBool::new(false));
+        let id = ViewportId::from_hash_of("info");
+        let child = crate::settings::tests::child_viewport(&ctx, id, |ui| show_info(ui.ctx(), &closed, PathBuf::from("/c/config.toml")));
+        assert!(child.class == egui::ViewportClass::Deferred, "info window drawn inside the main window's frame");
+        crate::settings::tests::close_child(&ctx, id, &child);
+        assert!(closed.load(Ordering::SeqCst));
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! The settings form shown in its own window.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use eframe::egui::{self, Color32};
+use eframe::egui::{self, Color32, ViewportBuilder, ViewportId};
 
 use crate::config::{Config, DEFAULT_PORT, FieldErrors, validate};
 use crate::keys::public_key;
@@ -71,10 +72,47 @@ impl SettingsForm {
 }
 
 /// What the settings window asked for this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FormAction {
     None,
     Save,
     Cancel,
+}
+
+/// The form and what its window asked for, shared with its viewport.
+pub struct SettingsWindow {
+    pub form: SettingsForm,
+    /// Left by the window for the main window's next frame.
+    pub action: FormAction,
+}
+
+impl SettingsWindow {
+    pub fn new(form: SettingsForm) -> SettingsWindow {
+        SettingsWindow { form, action: FormAction::None }
+    }
+}
+
+pub fn settings_viewport_id() -> ViewportId {
+    ViewportId::from_hash_of("settings")
+}
+
+/// Shows the settings in a deferred viewport, which repaints on its own:
+/// COSMIC barely repaints a fully covered main window, and an immediate
+/// viewport would only repaint with it. The main window acts on `action`.
+pub fn show_settings(ctx: &egui::Context, window: &Arc<Mutex<SettingsWindow>>, home: Option<PathBuf>) {
+    let window = Arc::clone(window);
+    let builder = ViewportBuilder::default().with_title("Impostazioni").with_inner_size([480.0, 360.0]);
+    ctx.show_viewport_deferred(settings_viewport_id(), builder, move |ui, _| {
+        let mut window = window.lock().unwrap();
+        let (mut action, _) = settings_contents(ui, &mut window.form, home.as_deref());
+        if ui.ctx().input(|i| i.viewport().close_requested()) {
+            action = FormAction::Cancel;
+        }
+        if action != FormAction::None {
+            window.action = action;
+            ui.ctx().request_repaint_of(ViewportId::ROOT);
+        }
+    });
 }
 
 /// The settings window's contents; also returns where the Save/Annulla row
@@ -155,7 +193,7 @@ fn form_fields(ui: &mut egui::Ui, form: &mut SettingsForm, home: Option<&Path>) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -215,6 +253,34 @@ mod tests {
         form.identity = "~/.ssh/kindle".into();
         form.refresh_public_key(&home);
         assert_eq!(form.public_key, Some(Ok("ssh-ed25519 AAAA dmt@pc".into())));
+    }
+
+    /// One root frame with real (not embedded) viewports; returns the
+    /// child viewport's output.
+    pub(crate) fn child_viewport(ctx: &egui::Context, id: egui::ViewportId, show: impl FnMut(&mut egui::Ui)) -> egui::ViewportOutput {
+        ctx.set_embed_viewports(false);
+        let mut output = ctx.run_ui(egui::RawInput::default(), show);
+        output.textures_delta.clear();
+        output.viewport_output.remove(&id).expect("child viewport not shown")
+    }
+
+    /// Runs the child viewport's own frame, with a click on its close button.
+    pub(crate) fn close_child(ctx: &egui::Context, id: egui::ViewportId, child: &egui::ViewportOutput) {
+        let ui_cb = child.viewport_ui_cb.clone().expect("not a deferred viewport");
+        let info = egui::ViewportInfo { events: vec![egui::ViewportEvent::Close], ..Default::default() };
+        let input = egui::RawInput { viewport_id: id, viewports: [(id, info)].into_iter().collect(), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| ui_cb(ui));
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn settings_window_repaints_on_its_own() {
+        let ctx = egui::Context::default();
+        let window = Arc::new(Mutex::new(SettingsWindow::new(SettingsForm::from_config(None))));
+        let child = child_viewport(&ctx, settings_viewport_id(), |ui| show_settings(ui.ctx(), &window, None));
+        assert!(child.class == egui::ViewportClass::Deferred, "settings window drawn inside the main window's frame");
+        close_child(&ctx, settings_viewport_id(), &child);
+        assert_eq!(window.lock().unwrap().action, FormAction::Cancel);
     }
 
     #[test]
