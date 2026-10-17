@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kindle Scribe
+Comment=Mostra lo schermo del Kindle Scribe in una finestra
+Exec=kindle-screenshare
+Icon=kindle-screenshare
+Terminal=false
+Categories=Graphics;Viewer;
+StartupWMClass=kindle-screenshare

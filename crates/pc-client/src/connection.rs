@@ -2,9 +2,9 @@
 //! later), reads the protocol from its stdout into the shared canvas and
 //! restarts it with backoff when it ends.
 
-use std::io::{BufReader, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use protocol::{Message, ProtocolError, VERSION, read_message, write_message};
 
 use crate::canvas::Canvas;
+use crate::sshdiag::explain;
 
 #[derive(Clone, Debug)]
 pub enum Status {
@@ -25,6 +26,8 @@ pub enum Status {
 pub struct Shared {
     pub canvas: Canvas,
     pub status: Status,
+    /// Last non-empty line the command wrote on stderr (shown in Settings).
+    pub last_error: Option<String>,
 }
 
 /// How often the client tells the daemon it is still there (on FrameEnd).
@@ -150,7 +153,7 @@ fn session(
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::piped())
         .process_group(0)
         .spawn();
     let mut child = match spawned {
@@ -167,26 +170,59 @@ fn session(
     }
     let child_id = child.id();
     let activity = Activity::new();
-    let reason = std::thread::scope(|scope| {
+    let stderr = child.stderr.take();
+    let (fired, end, stderr_text) = std::thread::scope(|scope| {
         let watchdog = scope.spawn(|| watchdog(child_id, &activity, timeouts));
+        let stderr_reader = stderr.map(|e| scope.spawn(move || collect_stderr(e, shared)));
         let end = read_loop(&mut child, shared, notify, attempt, &activity);
         activity.done.store(true, Ordering::SeqCst);
         let _ = watchdog.join();
-        (activity.fired.lock().unwrap().take(), end)
+        // Kill the whole group first: grandchildren hold stderr open too.
+        kill_group(child_id);
+        let text = stderr_reader.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
+        (activity.fired.lock().unwrap().take(), end, text)
     });
-    kill_group(child_id);
     *pid.lock().unwrap() = None;
     let status = child.wait();
-    match reason {
+    match (fired, end) {
         (Some(watchdog), _) => watchdog,
         // A command that ends before Hello (ssh could not connect, daemon
-        // missing): its exit code says more than "connection closed".
-        (None, End { hello: false, eof: true, .. }) => match status.ok().and_then(|s| s.code()) {
-            Some(code) => format!("il comando è terminato prima di rispondere (codice {code})"),
-            None => "il comando è stato terminato da un segnale prima di rispondere".into(),
+        // missing): ssh's own words, explained, or at least its exit code.
+        (None, End { hello: false, eof: true, .. }) => match explain(&stderr_text) {
+            Some(explained) => explained.into(),
+            None => match status.ok().and_then(|s| s.code()) {
+                Some(code) => format!("il comando è terminato prima di rispondere (codice {code})"),
+                None => "il comando è stato terminato da un segnale prima di rispondere".into(),
+            },
         },
         (None, end) => end.reason,
     }
+}
+
+/// Echoes the command's stderr to ours (nothing is lost when started from a
+/// terminal), remembers its last line, and returns its tail.
+fn collect_stderr(stderr: ChildStderr, shared: &Mutex<Shared>) -> String {
+    const KEEP: usize = 4096;
+    let mut reader = BufReader::new(stderr);
+    let mut text = String::new();
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+        let decoded = String::from_utf8_lossy(&line).trim_end().to_string();
+        eprintln!("{decoded}");
+        // accept-new's note on the first connection is not an error.
+        if !decoded.trim().is_empty() && !decoded.starts_with("Warning: Permanently added") {
+            shared.lock().unwrap().last_error = Some(decoded.clone());
+            text.push_str(&decoded);
+            text.push('\n');
+            if text.len() > KEEP {
+                let cut = text.len() - KEEP;
+                let cut = (cut..text.len()).find(|&i| text.is_char_boundary(i)).unwrap_or(text.len());
+                text.drain(..cut);
+            }
+        }
+        line.clear();
+    }
+    text
 }
 
 /// How a read loop ended.
@@ -225,6 +261,8 @@ fn read_loop(
     }
     activity.touch();
     activity.hello.store(true, Ordering::SeqCst);
+    // Connected: an error from an earlier attempt is history now.
+    shared.lock().unwrap().last_error = None;
     set_status(shared, Status::Connected, notify);
     let mut last_keyframe_request: Option<Instant> = None;
     let mut last_ping: Option<Instant> = None;

@@ -1,15 +1,24 @@
 //! The viewer window: the Kindle screen fitted, rotated and cropped, plus a
 //! status overlay while not connected.
 
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::epaint::Vertex;
-use eframe::egui::{self, Color32, ColorImage, FontId, Mesh, Shape, Stroke, TextureHandle, TextureOptions};
+use eframe::egui::{
+    self, Color32, ColorImage, FontId, Key, Mesh, Shape, Stroke, TextureHandle, TextureOptions, ViewportBuilder,
+    ViewportCommand, ViewportId,
+};
 
 use crate::canvas::{Canvas, DirtyRect, Pointer};
+use crate::config;
 use crate::connection::{self, Connection, Shared, Status};
 use crate::layout::{Crop, place, source_to_window};
+use crate::menu::status_badge;
+use crate::settings::{FormAction, SettingsForm, SettingsWindow, settings_viewport_id, show_settings};
+use crate::target::{Source, Startup, startup};
 
 const BACKGROUND: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
 const OVERLAY: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 190);
@@ -75,20 +84,259 @@ enum Upload {
     Partial { rect: DirtyRect, gray: Vec<u8> },
 }
 
+/// Everything the window needs to know about where to connect.
+pub struct AppSetup {
+    pub source: Source,
+    pub config_dir: PathBuf,
+    pub known_hosts: PathBuf,
+    /// `--daemon`, if given.
+    pub daemon: Option<PathBuf>,
+    pub exe: PathBuf,
+    pub cwd: PathBuf,
+    pub home: Option<PathBuf>,
+    pub crop: Option<Crop>,
+}
+
+impl AppSetup {
+    /// Looked up at every connect: after `make` or a reinstall, Connetti
+    /// finds the daemon without restarting the app.
+    pub fn find_daemon(&self) -> Option<PathBuf> {
+        crate::target::find_daemon(self.daemon.as_deref(), &self.exe, &self.cwd)
+    }
+}
+
+/// The Info window, deferred like the settings (see `show_settings`); sets
+/// `closed` for the main window's next frame.
+pub fn show_info(ctx: &egui::Context, closed: &Arc<AtomicBool>, config_file: PathBuf) {
+    let closed = Arc::clone(closed);
+    let builder = ViewportBuilder::default().with_title("Informazioni").with_inner_size([400.0, 220.0]);
+    ctx.show_viewport_deferred(ViewportId::from_hash_of("info"), builder, move |ui, _| {
+        let (close, _) = info_contents(ui, &config_file);
+        if close || ui.ctx().input(|i| i.viewport().close_requested()) {
+            closed.store(true, Ordering::SeqCst);
+            ui.ctx().request_repaint_of(ViewportId::ROOT);
+        }
+    });
+}
+
+/// The Info window's contents: whether Chiudi was clicked, and where it is.
+pub fn info_contents(ui: &mut egui::Ui, config_file: &Path) -> (bool, egui::Rect) {
+    let mut close = false;
+    // Dialog style: the button in its own bar, bottom right.
+    let button = egui::Panel::bottom("info_buttons")
+        .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(8))
+        .show(ui, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let response = ui.button("Chiudi");
+                close = response.clicked();
+                response.rect
+            })
+            .inner
+        })
+        .inner;
+    egui::CentralPanel::default().show(ui, |ui| {
+        ui.heading("Kindle Scribe Screenshare");
+        ui.label(format!("Versione {}", env!("CARGO_PKG_VERSION")));
+        ui.label("Mostra in tempo reale lo schermo del Kindle Scribe in una finestra da condividere in call.");
+        ui.label(format!("Protocollo v{}", protocol::VERSION));
+        ui.label(format!("Impostazioni: {}", config_file.display()));
+    });
+    (close, button)
+}
+
+/// Canvas notice while the settings are missing or broken.
+pub fn settings_notice(invalid: bool) -> &'static str {
+    if invalid {
+        "impostazioni non valide: correggile in Kindle → Impostazioni"
+    } else {
+        "nessun Kindle configurato: apri Kindle → Impostazioni"
+    }
+}
+
 pub struct ViewerApp {
     shared: Arc<Mutex<Shared>>,
-    crop: Option<Crop>,
     texture: Option<TextureHandle>,
     generation: u64,
-    _connection: Connection,
+    ctx: egui::Context,
+    setup: AppSetup,
+    connection: Option<Connection>,
+    manual_disconnect: bool,
+    /// Why there is no connection (no terminal when started from the icon).
+    notice: Option<String>,
+    settings: Option<Arc<Mutex<SettingsWindow>>>,
+    /// Open Info window; the flag is set when it asks to close.
+    info: Option<Arc<AtomicBool>>,
 }
 
 impl ViewerApp {
-    pub fn new(ctx: &egui::Context, command: Vec<String>, crop: Option<Crop>) -> ViewerApp {
-        let shared = Arc::new(Mutex::new(Shared { canvas: Canvas::new(), status: Status::Connecting }));
-        let repaint = ctx.clone();
-        let connection = connection::spawn(command, Arc::clone(&shared), Box::new(move || repaint.request_repaint()));
-        ViewerApp { shared, crop, texture: None, generation: 0, _connection: connection }
+    pub fn new(ctx: &egui::Context, setup: AppSetup) -> ViewerApp {
+        let shared = Shared { canvas: Canvas::new(), status: Status::Connecting, last_error: None };
+        let mut app = ViewerApp {
+            shared: Arc::new(Mutex::new(shared)),
+            texture: None,
+            generation: 0,
+            ctx: ctx.clone(),
+            setup,
+            connection: None,
+            manual_disconnect: false,
+            notice: None,
+            settings: None,
+            info: None,
+        };
+        app.connect();
+        app
+    }
+
+    /// (Re)connects to the session's destination, or explains why not.
+    pub fn connect(&mut self) {
+        self.connection = None;
+        self.manual_disconnect = false;
+        self.notice = None;
+        let setup = &self.setup;
+        let loaded = config::load(&setup.config_dir);
+        match startup(&setup.source, loaded, &setup.known_hosts, setup.find_daemon()) {
+            Startup::Connect(command) => {
+                if !matches!(setup.source, Source::Command(_))
+                    && let Some(dir) = setup.known_hosts.parent()
+                {
+                    // ssh writes known_hosts but does not create its directory.
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                self.shared.lock().unwrap().status = Status::Connecting;
+                let repaint = self.ctx.clone();
+                let notify = Box::new(move || repaint.request_repaint());
+                self.connection = Some(connection::spawn(command, Arc::clone(&self.shared), notify));
+            }
+            Startup::OpenSettings { error } => {
+                self.set_disconnected();
+                self.notice = Some(settings_notice(error.is_some()).into());
+                self.open_settings(error);
+            }
+            Startup::Notice(notice) => {
+                eprintln!("pc-client: {notice}");
+                self.set_disconnected();
+                self.notice = Some(notice);
+            }
+        }
+    }
+
+    /// Stops on purpose: no reconnect, the last image stays.
+    pub fn disconnect(&mut self) {
+        self.connection = None;
+        self.manual_disconnect = true;
+        self.set_disconnected();
+    }
+
+    fn set_disconnected(&self) {
+        self.shared.lock().unwrap().status = Status::Disconnected { retry_at: Instant::now(), reason: String::new() };
+    }
+
+    fn open_settings(&mut self, error: Option<String>) {
+        let last_error = self.shared.lock().unwrap().last_error.clone();
+        let mut form = SettingsForm::for_loaded(config::load(&self.setup.config_dir), error, last_error);
+        form.cli_note = !matches!(self.setup.source, Source::Config);
+        if let Some(home) = &self.setup.home {
+            form.refresh_public_key(home);
+        }
+        self.settings = Some(Arc::new(Mutex::new(SettingsWindow::new(form))));
+    }
+
+    fn save_settings(&mut self) {
+        let Some(window) = self.settings.clone() else {
+            return;
+        };
+        let saved = {
+            let form = &mut window.lock().unwrap().form;
+            match form.submit(self.setup.home.as_deref()) {
+                None => false,
+                Some(cfg) => match config::save(&self.setup.config_dir, &cfg) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        form.last_error = Some(format!("salvataggio non riuscito: {e}"));
+                        false
+                    }
+                },
+            }
+        };
+        if !saved {
+            // Show the field errors now, not at the window's next event.
+            self.ctx.request_repaint_of(settings_viewport_id());
+            return;
+        }
+        self.settings = None;
+        if self.setup.source == Source::Config && !self.manual_disconnect {
+            self.connect();
+        }
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui, status: &Status) {
+        let enabled = self.settings.is_none();
+        let connected = self.connection.is_some() && !self.manual_disconnect;
+        egui::Panel::top("menu_bar").show(ui, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    ui.menu_button("Kindle", |ui| {
+                        if connected {
+                            if ui.button("Disconnetti").clicked() {
+                                self.disconnect();
+                                ui.close();
+                            }
+                        } else if ui.button("Connetti").clicked() {
+                            self.connect();
+                            ui.close();
+                        }
+                        if ui.button("Impostazioni…").clicked() {
+                            self.open_settings(None);
+                            ui.close();
+                        }
+                    });
+                    ui.menu_button("Vista", |ui| {
+                        if ui.button("Schermo intero").clicked() {
+                            ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(true));
+                            ui.close();
+                        }
+                    });
+                    ui.menu_button("Aiuto", |ui| {
+                        if ui.button("Informazioni").clicked() {
+                            self.info = Some(Arc::new(AtomicBool::new(false)));
+                            ui.close();
+                        }
+                    });
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (text, color) = status_badge(status, self.manual_disconnect);
+                    ui.label(text);
+                    let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 5.0, color);
+                });
+            });
+        });
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        let Some(window) = &self.settings else {
+            return;
+        };
+        let action = std::mem::replace(&mut window.lock().unwrap().action, FormAction::None);
+        match action {
+            FormAction::Save => self.save_settings(),
+            FormAction::Cancel => self.settings = None,
+            FormAction::None => {}
+        }
+        if let Some(window) = &self.settings {
+            show_settings(ctx, window, self.setup.home.clone());
+        }
+    }
+
+    fn info_window(&mut self, ctx: &egui::Context) {
+        let Some(closed) = &self.info else {
+            return;
+        };
+        if closed.load(Ordering::SeqCst) {
+            self.info = None;
+            return;
+        }
+        show_info(ctx, closed, self.setup.config_dir.join("config.toml"));
     }
 
     /// Copies changed pixels out under the lock; converts them after.
@@ -110,12 +358,19 @@ impl ViewerApp {
         (upload, size, canvas.rotation, status, pointer)
     }
 
-    fn draw_overlay(ui: &egui::Ui, status: &Status) {
-        let Some((main, detail)) = status_lines(status, Instant::now()) else {
+    fn draw_overlay(&self, ui: &egui::Ui, area: egui::Rect, status: &Status) {
+        if self.manual_disconnect {
+            return;
+        }
+        let lines = match &self.notice {
+            Some(notice) => Some((notice.clone(), None)),
+            None => status_lines(status, Instant::now()),
+        };
+        let Some((main, detail)) = lines else {
             return;
         };
         let painter = ui.painter();
-        let origin = ui.max_rect().left_top() + egui::vec2(12.0, 12.0);
+        let origin = area.left_top() + egui::vec2(12.0, 12.0);
         let main = painter.layout_no_wrap(main, FontId::proportional(18.0), Color32::WHITE);
         let detail = detail.map(|d| painter.layout_no_wrap(d, FontId::proportional(13.0), Color32::LIGHT_GRAY));
         let width = main.size().x.max(detail.as_ref().map_or(0.0, |d| d.size().x));
@@ -132,6 +387,13 @@ impl ViewerApp {
 
 impl eframe::App for ViewerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if ctx.input(|i| i.key_pressed(Key::F11)) {
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!fullscreen));
+        } else if fullscreen && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+        }
         let (upload, size, rotation, status, pointer) = self.take_upload();
         match upload {
             Upload::Full { size, gray, generation } => {
@@ -148,9 +410,13 @@ impl eframe::App for ViewerApp {
             Upload::Nothing => {}
         }
 
-        let area = ui.max_rect();
+        // Full screen shows the canvas alone: no menu bar.
+        if !fullscreen {
+            self.menu_bar(ui, &status);
+        }
+        let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0.0, BACKGROUND);
-        let placement = place(size[0], size[1], self.crop, rotation, area);
+        let placement = place(size[0], size[1], self.setup.crop, rotation, area);
         if let (Some(texture), Some(p)) = (&self.texture, &placement) {
             let mut mesh = Mesh::with_texture(texture.id());
             let corners = [p.rect.left_top(), p.rect.right_top(), p.rect.right_bottom(), p.rect.left_bottom()];
@@ -167,10 +433,12 @@ impl eframe::App for ViewerApp {
             // Repaint soon so a pointer that stops updating disappears.
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
-        Self::draw_overlay(ui, &status);
-        if matches!(status, Status::Disconnected { .. }) {
+        self.draw_overlay(ui, area, &status);
+        if matches!(status, Status::Disconnected { .. }) && !self.manual_disconnect {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
+        self.settings_window(&ctx);
+        self.info_window(&ctx);
     }
 }
 
@@ -230,6 +498,59 @@ mod tests {
         assert_eq!(visible_pointer(fresh, &Status::Connected, now + Duration::from_millis(600)), None);
         assert_eq!(visible_pointer(fresh, &Status::Connecting, now), None);
         assert_eq!(visible_pointer(None, &Status::Connected, now), None);
+    }
+
+    #[test]
+    fn invalid_config_has_its_own_notice() {
+        assert_eq!(settings_notice(false), "nessun Kindle configurato: apri Kindle → Impostazioni");
+        assert_eq!(settings_notice(true), "impostazioni non valide: correggile in Kindle → Impostazioni");
+    }
+
+    #[test]
+    fn info_close_button_sits_bottom_right() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 220.0));
+        let mut button = egui::Rect::NOTHING;
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| button = info_contents(ui, Path::new("/c/config.toml")).1);
+            output.textures_delta.clear();
+        }
+        assert!(button.is_positive(), "button not laid out: {button:?}");
+        assert!(screen.max.x - button.max.x <= 16.0, "Chiudi not at the right edge: {button:?}");
+        assert!((8.0..=16.0).contains(&(screen.max.y - button.max.y)), "Chiudi not 8 px from the bottom: {button:?}");
+    }
+
+    #[test]
+    fn info_window_repaints_on_its_own() {
+        let ctx = egui::Context::default();
+        let closed = Arc::new(AtomicBool::new(false));
+        let id = ViewportId::from_hash_of("info");
+        let child = crate::settings::tests::child_viewport(&ctx, id, |ui| show_info(ui.ctx(), &closed, PathBuf::from("/c/config.toml")));
+        assert!(child.class == egui::ViewportClass::Deferred, "info window drawn inside the main window's frame");
+        crate::settings::tests::close_child(&ctx, id, &child);
+        assert!(closed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn daemon_is_looked_up_again_on_each_connect() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/unit-tmp/daemon-lookup");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let explicit = dir.join("kindle-daemon");
+        let setup = AppSetup {
+            source: Source::Config,
+            config_dir: dir.clone(),
+            known_hosts: dir.join("known_hosts"),
+            daemon: Some(explicit.clone()),
+            exe: dir.join("bin/kindle-screenshare"),
+            cwd: dir.clone(),
+            home: None,
+            crop: None,
+        };
+        assert_eq!(setup.find_daemon(), None);
+        std::fs::write(&explicit, b"x").unwrap();
+        assert_eq!(setup.find_daemon(), Some(explicit));
     }
 
     #[test]

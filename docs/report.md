@@ -51,6 +51,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 | D17 | **Puntatore laser**: con la penna vicina ma non a contatto, il viewer mostra un puntino rosso (#E53935, 9 px, bordo bianco) dove si trova la penna; sparisce al contatto, allontanando la penna, dopo 500 ms senza aggiornamenti o se il Kindle è disconnesso; sempre attivo | Scelta dell'utente, come il cursore della Wacom in Xournal++. Il demone invia la posizione a ogni ciclo (~30 Hz) con il nuovo messaggio `Pen` (protocollo v2) |
 | D18 | **Sentinella dopo un tocco**: il demone legge anche `/dev/input/touch` (sola lettura); dopo un tocco campiona 1 riga su 16 ogni 20 ms per 2 s e al primo cambiamento fa una scansione completa, più un'altra 200 ms dopo | Scelta dell'utente invece di scansioni complete ravvicinate (≈15% contro ≈60% di un core durante lo scorrimento); misurata con T8 |
 | D19 | **Keepalive**: il client manda `Ping` al demone a ogni `FrameEnd` (al massimo 1/s, protocollo v3); il demone esce da solo dopo **10 s** senza messaggi dal client, con un thread separato che scatta anche se un invio è bloccato | Evita demoni che scansionano per nessuno quando il PC sparisce senza chiudere la connessione. Verificato sul Kindle: senza ping esce in 10,6 s; con il client vero resta vivo; chiudendo il client esce |
+| D20 | **App desktop**: barra dei menu (Kindle → Connetti/Disconnetti, Impostazioni…; Vista → Schermo intero; Aiuto → Informazioni) con lo stato a destra senza indirizzo; impostazioni di connessione in una finestra separata, salvate in `~/.config/kindle-screenshare/`; schermo intero del solo canvas (F11/Esc); errori ssh tradotti; `make install` e installer `.run` in `/usr/local` con `.desktop` e icona | Scelte dell'utente (menu, impostazioni, installer copiabile, schermo intero senza menu); design in `docs/superpowers/specs/2026-10-17-ui-installer-design.md` |
 
 ## 4. Architettura (fase 1)
 
@@ -169,13 +170,13 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 - `tests/` — script, dati e risultati dei test T2–T7 e del benchmark `mmap` (`tests/t3-mmap/`)
 - `crates/` — `protocol`, `sender`, `fake-kindle`, `pc-client`, `kindle-daemon`; `./cargo.sh` per compilare sul PC
 
-## Come si usa (Fase 1)
+## Come si usa
 
 1. Sul Kindle: avviare il server SSH (dopo ogni riavvio).
-2. Compilare: `./build-kindle.sh --release -p kindle-daemon` e `./cargo.sh build --release -p pc-client`.
-3. Avviare dal PC: `./target/release/pc-client --kindle root@192.168.1.161 --identity ~/.ssh/id_ed225519`.
-4. Da un altro computer via waypipe: `waypipe ssh dmt@<PC> 'sh -c "cd ~/Progetti/kindle-scribe-screenshare && ./target/release/pc-client --kindle root@192.168.1.161 --identity ~/.ssh/id_ed225519"'`.
-5. In call: condividere la finestra **Kindle Scribe**.
+2. Sul PC: `make` (compila viewer e demone), poi `sudo make install`; oppure `make installer` e, su ogni macchina Void, `sudo ./dist/kindle-screenshare-<versione>-x86_64.run` (`--uninstall` per rimuovere). Alla prima installazione COSMIC mostra l'icona solo dopo `pkill -u $USER -x cosmic-launcher` (si riavvia da solo; idem `cosmic-panel` per il dock) o al prossimo accesso: legge le cartelle delle icone all'avvio.
+3. Avviare **Kindle Scribe** dal menu delle applicazioni. Al primo avvio si apre **Kindle → Impostazioni**: indirizzo (es. `192.168.1.161`), porta (2022), chiave privata facoltativa (vuota ⇒ agent ssh); se è indicata, sotto compare la sua chiave pubblica, da copiare in `usbnetlite/etc/dropbear/authorized_keys` sul Kindle.
+4. In call: condividere la finestra **Kindle Scribe**; **F11** per lo schermo intero del solo canvas.
+5. Sviluppo: `./target/release/pc-client -- ./target/release/fake-kindle` (Kindle finto) o `--kindle root@<ip>`.
 
 ---
 
