@@ -8,7 +8,7 @@ pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KindleTarget {
     /// ssh destination, e.g. `root@192.168.1.161`.
     pub host: String,

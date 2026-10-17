@@ -9,3 +9,4 @@ pub mod kindle;
 pub mod config;
 pub mod keys;
 pub mod sshdiag;
+pub mod target;
