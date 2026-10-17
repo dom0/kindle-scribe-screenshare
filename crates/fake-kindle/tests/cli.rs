@@ -1,0 +1,101 @@
+use std::io::Cursor;
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use protocol::{Message, ProtocolError, Rotation, read_message};
+
+const BIN: &str = env!("CARGO_BIN_EXE_fake-kindle");
+
+fn run_to_end(args: &[&str]) -> (Vec<Message>, ExitStatus) {
+    let out = Command::new(BIN).args(args).stdin(Stdio::null()).output().unwrap();
+    let mut cursor = Cursor::new(out.stdout);
+    let mut msgs = Vec::new();
+    loop {
+        match read_message(&mut cursor) {
+            Ok(m) => msgs.push(m),
+            Err(ProtocolError::Eof) => break,
+            Err(e) => panic!("decode: {e}"),
+        }
+    }
+    (msgs, out.status)
+}
+
+/// Tile counts between consecutive FrameEnds, one entry per frame.
+fn tiles_per_frame(msgs: &[Message]) -> Vec<usize> {
+    let mut counts = vec![0];
+    for m in msgs {
+        match m {
+            Message::Tile(_) => *counts.last_mut().unwrap() += 1,
+            Message::FrameEnd { .. } => counts.push(0),
+            _ => {}
+        }
+    }
+    counts.pop();
+    counts
+}
+
+#[test]
+fn emits_valid_stream() {
+    let (msgs, status) = run_to_end(&["--max-frames", "5", "--fps", "1000"]);
+    assert!(status.success());
+    assert_eq!(msgs[0], Message::Hello { version: 1 });
+    assert_eq!(msgs[1], Message::Geometry { width: 1860, height: 2480, rotation: Rotation::R0 });
+    let keyframe_area: usize = msgs
+        .iter()
+        .take_while(|m| !matches!(m, Message::FrameEnd { .. }))
+        .filter_map(|m| match m {
+            Message::Tile(t) => Some(t.w as usize * t.h as usize),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(keyframe_area, 1860 * 2480);
+    let ends = msgs.iter().filter(|m| matches!(m, Message::FrameEnd { .. })).count();
+    assert_eq!(ends, 5);
+}
+
+#[test]
+fn writing_changes_some_tiles() {
+    let (msgs, status) = run_to_end(&["--scenario", "writing", "--max-frames", "60", "--fps", "1000"]);
+    assert!(status.success());
+    let counts = tiles_per_frame(&msgs);
+    assert_eq!(counts.len(), 60);
+    assert!(counts[1..].iter().sum::<usize>() >= 1, "no tile changed after the keyframe");
+    assert!(counts[1..].iter().all(|&c| c < 50), "a frame changed too many tiles: {counts:?}");
+}
+
+#[test]
+fn rotate_scenario_sends_new_geometry() {
+    let (msgs, status) = run_to_end(&["--scenario", "rotate", "--max-frames", "150", "--fps", "1000"]);
+    assert!(status.success());
+    assert!(msgs.iter().any(|m| matches!(m, Message::Geometry { rotation: Rotation::R90, .. })));
+}
+
+#[test]
+fn exits_when_reader_goes_away() {
+    let mut child = Command::new(BIN).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let _stdin = child.stdin.take(); // keep stdin open: the exit must come from stdout
+    let mut stdout = child.stdout.take().unwrap();
+    assert_eq!(read_message(&mut stdout).unwrap(), Message::Hello { version: 1 });
+    drop(stdout);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "exit status {status}");
+            return;
+        }
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("fake-kindle still running 2 s after its reader went away");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn pages_scenario_changes_page_every_3s() {
+    let (msgs, status) = run_to_end(&["--scenario", "pages", "--max-frames", "100", "--fps", "1000"]);
+    assert!(status.success());
+    let counts = tiles_per_frame(&msgs);
+    assert!(counts[1..90].iter().all(|&c| c == 0), "page changed before 3 s: {counts:?}");
+    assert!(counts[90] > 20, "page change at 3 s sent only {} tiles", counts[90]);
+}
