@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -6,9 +6,15 @@ use protocol::{Message, ProtocolError, Rotation, read_message};
 
 const BIN: &str = env!("CARGO_BIN_EXE_fake-kindle");
 
+/// Runs to completion with stdin held open, like the viewer does (a closed
+/// stdin would end the session early).
 fn run_to_end(args: &[&str]) -> (Vec<Message>, ExitStatus) {
-    let out = Command::new(BIN).args(args).stdin(Stdio::null()).output().unwrap();
-    let mut cursor = Cursor::new(out.stdout);
+    let mut child = Command::new(BIN).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let _stdin = child.stdin.take();
+    let mut stdout = Vec::new();
+    child.stdout.take().unwrap().read_to_end(&mut stdout).unwrap();
+    let status = child.wait().unwrap();
+    let mut cursor = Cursor::new(stdout);
     let mut msgs = Vec::new();
     loop {
         match read_message(&mut cursor) {
@@ -17,7 +23,7 @@ fn run_to_end(args: &[&str]) -> (Vec<Message>, ExitStatus) {
             Err(e) => panic!("decode: {e}"),
         }
     }
-    (msgs, out.status)
+    (msgs, status)
 }
 
 /// Tile counts between consecutive FrameEnds, one entry per frame.
@@ -98,4 +104,26 @@ fn pages_scenario_changes_page_every_3s() {
     let counts = tiles_per_frame(&msgs);
     assert!(counts[1..90].iter().all(|&c| c == 0), "page changed before 3 s: {counts:?}");
     assert!(counts[90] > 20, "page change at 3 s sent only {} tiles", counts[90]);
+}
+
+#[test]
+fn exits_when_input_closes() {
+    let mut child = Command::new(BIN).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    assert_eq!(read_message(&mut stdout).unwrap(), Message::Hello { version: 1 });
+    // Keep reading in the background so only the closed stdin can stop it.
+    std::thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
+    drop(child.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "exit status {status}");
+            return;
+        }
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("fake-kindle still running 2 s after its stdin closed");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

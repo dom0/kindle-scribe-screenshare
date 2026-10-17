@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pc_client::canvas::Canvas;
-use pc_client::connection::{Shared, Status, spawn};
+use pc_client::connection::{Shared, Status, Timeouts, spawn, spawn_with};
 use protocol::{Message, Rotation, Tile, write_message};
 
 fn fixture(name: &str, msgs: &[Message], trailing: &[u8]) -> PathBuf {
@@ -138,4 +138,26 @@ fn drop_kills_child() {
     let start = Instant::now();
     drop(conn);
     assert!(start.elapsed() < Duration::from_secs(1), "drop took {:?}", start.elapsed());
+}
+
+#[test]
+fn stalled_stream_times_out() {
+    let path = fixture("stalled.bin", &first_frame(), &[]);
+    let state = shared();
+    let timeouts = Timeouts { hello: Duration::from_secs(2), stall: Duration::from_millis(300) };
+    let _conn = spawn_with(sh(format!("cat '{}'; sleep 30", path.display())), Arc::clone(&state), Box::new(|| {}), timeouts);
+    assert!(wait_for(&state, Duration::from_secs(3), disconnected), "still {:?}", state.lock().unwrap().status);
+    let why = reason(&state);
+    assert!(why.contains("nessun dato"), "reason: {why}");
+    assert_eq!(state.lock().unwrap().canvas.pixels[0], 0, "last frame must stay visible");
+}
+
+#[test]
+fn silent_command_times_out_before_hello() {
+    let state = shared();
+    let timeouts = Timeouts { hello: Duration::from_millis(300), stall: Duration::from_millis(300) };
+    let _conn = spawn_with(sh("sleep 30".into()), Arc::clone(&state), Box::new(|| {}), timeouts);
+    assert!(wait_for(&state, Duration::from_secs(3), disconnected), "still {:?}", state.lock().unwrap().status);
+    let why = reason(&state);
+    assert!(why.contains("nessuna risposta"), "reason: {why}");
 }

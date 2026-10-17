@@ -71,19 +71,27 @@ impl Session {
     }
 }
 
-/// Reads client commands on a background thread; the returned flag is set
-/// on every `RequestKeyframe`. The thread ends at EOF or on any error.
-pub fn spawn_command_reader<R: Read + Send + 'static>(mut input: R) -> Arc<AtomicBool> {
-    let flag = Arc::new(AtomicBool::new(false));
-    let seen = Arc::clone(&flag);
+/// Flags set by the command reader thread.
+pub struct Commands {
+    /// Set on every `RequestKeyframe`.
+    pub keyframe: Arc<AtomicBool>,
+    /// Set when the input ends (EOF or error): the client is gone.
+    pub closed: Arc<AtomicBool>,
+}
+
+/// Reads client commands on a background thread until EOF or an error.
+pub fn spawn_command_reader<R: Read + Send + 'static>(mut input: R) -> Commands {
+    let commands = Commands { keyframe: Arc::new(AtomicBool::new(false)), closed: Arc::new(AtomicBool::new(false)) };
+    let (keyframe, closed) = (Arc::clone(&commands.keyframe), Arc::clone(&commands.closed));
     std::thread::spawn(move || {
         while let Ok(msg) = read_message(&mut input) {
             if msg == Message::RequestKeyframe {
-                seen.store(true, Ordering::SeqCst);
+                keyframe.store(true, Ordering::SeqCst);
             }
         }
+        closed.store(true, Ordering::SeqCst);
     });
-    flag
+    commands
 }
 
 pub struct RunConfig {
@@ -93,21 +101,25 @@ pub struct RunConfig {
     pub max_frames: Option<u64>,
 }
 
-/// Runs a session at `cfg.fps` until `max_frames` or until writing fails
-/// (the client went away: broken pipe).
+/// Runs a session at `cfg.fps` until `max_frames`, until the input closes, or
+/// until writing fails. Over ssh the client's stdin EOF is often the only sign
+/// that it went away, so a closed input ends the session like a broken pipe.
 pub fn run<W: Write, R: Read + Send + 'static>(
     source: &mut dyn FrameSource,
     mut out: W,
     input: R,
     cfg: &RunConfig,
 ) -> io::Result<()> {
-    let keyframe = spawn_command_reader(input);
+    let commands = spawn_command_reader(input);
     let mut session = Session::new(cfg.tile);
     let period = Duration::from_secs_f64(1.0 / f64::from(cfg.fps.max(1)));
     let mut next = Instant::now();
     let mut frames = 0u64;
     while cfg.max_frames.is_none_or(|max| frames < max) {
-        if keyframe.swap(false, Ordering::SeqCst) {
+        if commands.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if commands.keyframe.swap(false, Ordering::SeqCst) {
             session.request_keyframe();
         }
         session.tick(source, &mut out)?;
@@ -221,7 +233,7 @@ mod tests {
     fn command_reader_sets_flag() {
         let mut input = Vec::new();
         write_message(&mut input, &Message::RequestKeyframe).unwrap();
-        let flag = spawn_command_reader(Cursor::new(input));
+        let flag = spawn_command_reader(Cursor::new(input)).keyframe;
         let deadline = Instant::now() + Duration::from_secs(1);
         while !flag.load(Ordering::SeqCst) {
             assert!(Instant::now() < deadline, "flag not set within 1 s");
@@ -229,11 +241,43 @@ mod tests {
         }
     }
 
+    /// Input that stays open forever, like a client that never closes stdin.
+    struct OpenInput;
+
+    impl io::Read for OpenInput {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            loop {
+                std::thread::park();
+            }
+        }
+    }
+
+    #[test]
+    fn command_reader_reports_close() {
+        let closed = spawn_command_reader(io::empty()).closed;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !closed.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "close not reported within 1 s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn run_stops_when_input_closes() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let cfg = RunConfig { tile: 64, fps: 1000, max_frames: None };
+            tx.send(run(&mut StaticSource::new(), io::sink(), io::empty(), &cfg).map_err(|e| e.kind())).unwrap();
+        });
+        let result = rx.recv_timeout(Duration::from_secs(2)).expect("run still going 2 s after input closed");
+        assert_eq!(result, Ok(()));
+    }
+
     #[test]
     fn run_stops_after_max_frames() {
         let mut out = Vec::new();
         let cfg = RunConfig { tile: 64, fps: 1000, max_frames: Some(3) };
-        run(&mut StaticSource::new(), &mut out, io::empty(), &cfg).unwrap();
+        run(&mut StaticSource::new(), &mut out, OpenInput, &cfg).unwrap();
         let ends = decode_all(&out).iter().filter(|m| matches!(m, Message::FrameEnd { .. })).count();
         assert_eq!(ends, 3);
     }
@@ -252,7 +296,7 @@ mod tests {
     #[test]
     fn run_returns_error_on_broken_writer() {
         let cfg = RunConfig { tile: 64, fps: 1000, max_frames: None };
-        let err = run(&mut StaticSource::new(), BrokenWriter, io::empty(), &cfg).unwrap_err();
+        let err = run(&mut StaticSource::new(), BrokenWriter, OpenInput, &cfg).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
 }

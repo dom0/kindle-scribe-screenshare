@@ -5,7 +5,7 @@
 use std::io::{BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -57,12 +57,37 @@ impl Drop for Connection {
     }
 }
 
+/// How long the command may stay silent before the connection is dropped.
+#[derive(Clone, Copy, Debug)]
+pub struct Timeouts {
+    /// Until the first message (`Hello`): covers the ssh handshake.
+    pub hello: Duration,
+    /// Between any two messages once connected. The sender ends every tick
+    /// with `FrameEnd`, so silence means the Kindle side is stuck or gone.
+    pub stall: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Timeouts { hello: Duration::from_secs(15), stall: Duration::from_secs(5) }
+    }
+}
+
 pub fn spawn(cmd: Vec<String>, shared: Arc<Mutex<Shared>>, notify: Box<dyn Fn() + Send>) -> Connection {
+    spawn_with(cmd, shared, notify, Timeouts::default())
+}
+
+pub fn spawn_with(
+    cmd: Vec<String>,
+    shared: Arc<Mutex<Shared>>,
+    notify: Box<dyn Fn() + Send>,
+    timeouts: Timeouts,
+) -> Connection {
     let stop = Arc::new(AtomicBool::new(false));
     let pid = Arc::new(Mutex::new(None));
     let thread = {
         let (stop, pid) = (Arc::clone(&stop), Arc::clone(&pid));
-        std::thread::spawn(move || run(&cmd, &shared, &*notify, &stop, &pid))
+        std::thread::spawn(move || run(&cmd, &shared, &*notify, &stop, &pid, timeouts))
     };
     Connection { stop, pid, thread: Some(thread) }
 }
@@ -81,11 +106,18 @@ fn set_status(shared: &Mutex<Shared>, status: Status, notify: &dyn Fn()) {
     notify();
 }
 
-fn run(cmd: &[String], shared: &Mutex<Shared>, notify: &dyn Fn(), stop: &AtomicBool, pid: &Mutex<Option<u32>>) {
+fn run(
+    cmd: &[String],
+    shared: &Mutex<Shared>,
+    notify: &dyn Fn(),
+    stop: &AtomicBool,
+    pid: &Mutex<Option<u32>>,
+    timeouts: Timeouts,
+) {
     let mut attempt = 0u32;
     while !stop.load(Ordering::SeqCst) {
         set_status(shared, Status::Connecting, notify);
-        let reason = session(cmd, shared, notify, stop, pid, &mut attempt);
+        let reason = session(cmd, shared, notify, stop, pid, timeouts, &mut attempt);
         if stop.load(Ordering::SeqCst) {
             break;
         }
@@ -105,6 +137,7 @@ fn session(
     notify: &dyn Fn(),
     stop: &AtomicBool,
     pid: &Mutex<Option<u32>>,
+    timeouts: Timeouts,
     attempt: &mut u32,
 ) -> String {
     let Some((program, args)) = cmd.split_first() else {
@@ -129,14 +162,28 @@ fn session(
             kill_group(child.id());
         }
     }
-    let reason = read_loop(&mut child, shared, notify, attempt);
-    kill_group(child.id());
+    let child_id = child.id();
+    let activity = Activity::new();
+    let reason = std::thread::scope(|scope| {
+        let watchdog = scope.spawn(|| watchdog(child_id, &activity, timeouts));
+        let reason = read_loop(&mut child, shared, notify, attempt, &activity);
+        activity.done.store(true, Ordering::SeqCst);
+        let _ = watchdog.join();
+        activity.fired.lock().unwrap().take().unwrap_or(reason)
+    });
+    kill_group(child_id);
     *pid.lock().unwrap() = None;
     let _ = child.wait();
     reason
 }
 
-fn read_loop(child: &mut Child, shared: &Mutex<Shared>, notify: &dyn Fn(), attempt: &mut u32) -> String {
+fn read_loop(
+    child: &mut Child,
+    shared: &Mutex<Shared>,
+    notify: &dyn Fn(),
+    attempt: &mut u32,
+    activity: &Activity,
+) -> String {
     let mut stdin = child.stdin.take();
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
     match read_message(&mut stdout) {
@@ -147,6 +194,8 @@ fn read_loop(child: &mut Child, shared: &Mutex<Shared>, notify: &dyn Fn(), attem
         Ok(_) => return "versione protocollo incompatibile: primo messaggio inatteso".into(),
         Err(e) => return describe(e),
     }
+    activity.touch();
+    activity.hello.store(true, Ordering::SeqCst);
     *attempt = 0;
     set_status(shared, Status::Connected, notify);
     loop {
@@ -154,6 +203,7 @@ fn read_loop(child: &mut Child, shared: &Mutex<Shared>, notify: &dyn Fn(), attem
             Ok(msg) => msg,
             Err(e) => return describe(e),
         };
+        activity.touch();
         let applied = shared.lock().unwrap().canvas.apply(&msg);
         if let Err(e) = applied {
             eprintln!("pc-client: messaggio scartato ({e:?}), chiedo un keyframe");
@@ -165,6 +215,58 @@ fn read_loop(child: &mut Child, shared: &Mutex<Shared>, notify: &dyn Fn(), attem
             notify();
         }
     }
+}
+
+/// Last sign of life from the command, watched by the watchdog thread.
+struct Activity {
+    start: Instant,
+    last_ms: AtomicU64,
+    hello: AtomicBool,
+    done: AtomicBool,
+    fired: Mutex<Option<String>>,
+}
+
+impl Activity {
+    fn new() -> Activity {
+        Activity {
+            start: Instant::now(),
+            last_ms: AtomicU64::new(0),
+            hello: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+            fired: Mutex::new(None),
+        }
+    }
+
+    fn touch(&self) {
+        self.last_ms.store(self.start.elapsed().as_millis() as u64, Ordering::SeqCst);
+    }
+
+    fn idle(&self) -> Duration {
+        self.start.elapsed().saturating_sub(Duration::from_millis(self.last_ms.load(Ordering::SeqCst)))
+    }
+}
+
+/// Kills the command when it stays silent too long: a blocked read would
+/// otherwise keep a dead link "connected" until TCP gives up, hours later.
+fn watchdog(pid: u32, activity: &Activity, timeouts: Timeouts) {
+    while !activity.done.load(Ordering::SeqCst) {
+        let (limit, reason) = if activity.hello.load(Ordering::SeqCst) {
+            (timeouts.stall, format!("nessun dato dal Kindle da {}", secs(timeouts.stall)))
+        } else {
+            (timeouts.hello, format!("nessuna risposta dal Kindle entro {}", secs(timeouts.hello)))
+        };
+        if activity.idle() > limit {
+            *activity.fired.lock().unwrap() = Some(reason);
+            kill_group(pid);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn secs(d: Duration) -> String {
+    let s = d.as_secs_f32();
+    if s.fract() == 0.0 { format!("{s:.0} s") } else { format!("{s:.1} s") }
 }
 
 fn describe(e: ProtocolError) -> String {

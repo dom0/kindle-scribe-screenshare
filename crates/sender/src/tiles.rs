@@ -4,9 +4,10 @@ use xxhash_rust::xxh3::xxh3_64;
 use crate::Frame;
 
 /// Splits the screen into a grid of square tiles and reports the ones whose
-/// content changed since the previous call. Each tile is first copied out of
-/// the frame (visible bytes only), then hashed in RAM: the framebuffer is
-/// uncached, so it is read in row-sized blocks and never scanned in place.
+/// content changed since the previous call. Each tile's visible bytes are
+/// copied into a scratch buffer and hashed there. `Frame` is already in RAM:
+/// copying the uncached framebuffer into it, in row-sized blocks, is the
+/// `FrameSource`'s job (`capture`), never the differ's.
 pub struct TileDiffer {
     width: usize,
     height: usize,
