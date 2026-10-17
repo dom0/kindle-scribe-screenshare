@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/protocol", "crates/sender", "crates/fake-kindle", "crates/pc-client"]
-exclude = ["tests/t3-mmap"]
+exclude = ["tests/t3-mmap", "tests/t7-absinfo"]
 
 [workspace.package]
 edition = "2024"

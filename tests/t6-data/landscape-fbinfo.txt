@@ -1,0 +1,10 @@
+rotate: 2
+virtual_size: 2480,3720
+modes: U:2480x1860p-0
+U:1860x2480p-0
+pan: 0,0
+stride: 2480
+    ywrapstep:                 0    line_length:            2480
+    xres:                   2480    yres:                   1860
+    xres_virtual:           2480    yres_virtual:           3720
+    rotate:                    2

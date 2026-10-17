@@ -1,0 +1,62 @@
+event2: 1466 packets in 9.4s
+
+== timeline (state changes)
+  t+  0.00  pen-hover       tool_pen=1                          x=15405 y=20591 p=None d=33
+  t+  0.06  out             tool_pen=0                          x=15352 y=20556 p=None d=34
+  t+  0.16  pen-hover       tool_pen=1                          x=15110 y=20519 p=None d=49
+  t+  0.38  out             tool_pen=0                          x=15274 y=20424 p=None d=41
+  t+  0.59  pen-hover       tool_pen=1                          x=15448 y=20536 p=None d=34
+  t+  2.00  out             tool_pen=0                          x=15387 y=20490 p=None d=32
+  t+  3.22  pen-hover       tool_pen=1                          x=0 y=20589 p=None d=39
+  t+  4.44  out             tool_pen=0                          x=181 y=20562 p=None d=36
+  t+  5.40  pen-hover       tool_pen=1                          x=296 y=371 p=None d=45
+  t+  6.93  out             tool_pen=0                          x=346 y=426 p=None d=44
+  t+  8.91  pen-hover       tool_pen=1                          x=15311 y=322 p=None d=37
+  t+  9.35  out             tool_pen=0                          x=15309 y=499 p=None d=44
+
+== rate and interval per mode
+  out                  2 pkts  median 210.92 ms (~   5/s)  p95 210.92 ms  max  210.9 ms
+  pen-hover         1460 pkts  median  2.78 ms (~ 360/s)  p95  5.55 ms  max   45.9 ms
+
+== axis ranges observed
+  x         min      0  max  15515
+  y         min    322  max  20626
+  distance  min     17  max     49
+  tilt_x    min  -5500  max   -800
+  tilt_y    min   -400  max   4100
+== distance while hovering: min 17  p50 25  max 49
+
+== extreme positions (corners), pen units -> approx screen px
+  top-left     x=   295 y=   371  ->  (    35,     44)  pen-hover
+  bottom-right x= 15513 y= 20582  ->  (  1847,   2450)  pen-hover
+  top-right    x= 15311 y=   322  ->  (  1823,     38)  pen-hover
+  bottom-left  x=     0 y= 20589  ->  (     0,   2451)  pen-hover
+stylus_btn: 0 press(es)
+stylus_btn2: 0 press(es)
+tool_rubber: 0 press(es)
+
+== event4 (stylus-custom): 24 events
+  t+  0.00 type=1 code=320 value=1
+  t+  0.00 type=0 code=0 value=0
+  t+  0.06 type=1 code=320 value=0
+  t+  0.06 type=0 code=0 value=0
+  t+  0.16 type=1 code=320 value=1
+  t+  0.16 type=0 code=0 value=0
+  t+  0.38 type=1 code=320 value=0
+  t+  0.38 type=0 code=0 value=0
+  t+  0.59 type=1 code=320 value=1
+  t+  0.59 type=0 code=0 value=0
+  t+  2.00 type=1 code=320 value=0
+  t+  2.00 type=0 code=0 value=0
+  t+  3.22 type=1 code=320 value=1
+  t+  3.22 type=0 code=0 value=0
+  t+  4.44 type=1 code=320 value=0
+  t+  4.44 type=0 code=0 value=0
+  t+  5.40 type=1 code=320 value=1
+  t+  5.40 type=0 code=0 value=0
+  t+  6.93 type=1 code=320 value=0
+  t+  6.93 type=0 code=0 value=0
+  t+  8.91 type=1 code=320 value=1
+  t+  8.91 type=0 code=0 value=0
+  t+  9.35 type=1 code=320 value=0
+  t+  9.35 type=0 code=0 value=0

@@ -44,7 +44,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 | D10 | **Il flusso passa dentro la connessione SSH**: il client lancia il demone con `ssh … kindle-daemon` e comunica via stdin/stdout; niente porta TCP aperta sul Kindle *(scelta del builder)* | Cifrato e autenticato senza lavoro in più; chiudendo il client il demone termina da solo; il traffico delle tile è piccolo, il costo di cifratura sul Kindle è trascurabile **[ipotesi]** |
 | D11 | **Nessuna funzione privacy automatica**: si condivide sempre tutto il framebuffer | Scelta dell'utente; evita di dipendere dagli internals Amazon per sapere quale app è in primo piano |
 | D12 | **Il Kindle può andare in standby**; il demone **non** blocca lo standby (niente wake lock) | Scelta dell'utente. Il client deve riconnettersi da solo al risveglio |
-| D13 | **Supporto alla rotazione** dello schermo (in genere si scrive in verticale) | Scelta dell'utente: utile. Il demone rileva la rotazione e la comunica; il viewer si adegua. Richiede il test T6 |
+| D13 | **Supporto alla rotazione**: verticale dritto e capovolto (quaderni) e orizzontale (PDF/libri annotati) | Scelta dell'utente. Nei quaderni il Kindle ruota solo di 180° e il framebuffer resta dritto (T6); l'orizzontale serve per annotare PDF e va misurato (T6b). Il demone rileva la rotazione, corregge le coordinate penna e la comunica al viewer quando l'immagine va ruotata |
 | D14 | Uso **solo su LAN/WiFi** fidata (casa); niente reti ospiti/aziendali | Scelta dell'utente: il WiFi basta, USB networking (O7) resta opzionale |
 | D15 | Il viewer è una **finestra normale** del desktop; la si condivide in Meet (o altro) come qualsiasi finestra | Scelta dell'utente: il modo di condivisione è ininfluente |
 
@@ -72,9 +72,9 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 - **Penna**: leggere `/dev/input/stylus` (oggi `event2`, "WacomDigitizer"; usare sempre il link, il numero cambia tra dispositivi) **in sola lettura, senza `EVIOCGRAB`**: il Notebook riceve comunque gli eventi **[misurato]**.
   - 360 pacchetti/s regolari sia a contatto sia sospesa; con la penna sospesa arrivano già X/Y e distanza (0–~100) **[misurato]** → lo scheduler può preparare la finestra prima del contatto.
   - `BTN_TOOL_PEN` = penna in prossimità → segnale di presenza (passaggio a scansione lenta quando assente).
-  - Coordinate penna ≈ pixel schermo × 8,3, stesso orientamento, origine in alto a sinistra **[misurato]**; i massimi esatti vanno letti con `EVIOCGABS` all'avvio.
-  - Pressione 0–4095; tilt presente; penna base senza tasto/gomma (il kernel li dichiara, servono per la Premium Pen).
-  - `event4` "stylus-custom" (virtuale) ripete solo prossimità dentro/fuori: da ignorare.
+  - Coordinate penna: X 0–15624, Y 0–20832 = pixel schermo × **8,4** esatti, origine in alto a sinistra con `fb0/rotate` = 3 (verticale normale) **[misurato, T4/T7]**. Con lo schermo capovolto (`rotate` = 1) le coordinate grezze sono ruotate di 180°: pixel = (massimo − grezzo) / 8,4 su entrambi gli assi **[misurato, T6]**. Leggere comunque i massimi con `EVIOCGABS` all'avvio.
+  - Pressione 0–4095; distanza 0–255; tilt ±9000 (centesimi di grado); penna base senza tasto/gomma (il kernel li dichiara, servono per la Premium Pen) **[misurato, T7]**.
+  - `event4` "stylus-custom" (virtuale, range in pixel schermo 0–1860 × 0–2480) emette solo prossimità dentro/fuori, anche con lo schermo capovolto: da ignorare **[misurato, T4/T6]**.
 - **Framebuffer**: driver `hwtcon_v2`, **1860×2480** visibili, **stride 1872**, 8 bpp grigio (**0 = nero, 255 = bianco**), area virtuale 1872×4960 di cui si usa solo la prima metà (`pan` sempre 0,0) **[misurato]**. Rileggere `pan` a ogni scansione completa per sicurezza **[ipotesi]**.
   - **Copiare sempre in RAM prima di elaborare**: copia a blocchi ~86–100 MB/s, ma lettura a parole direttamente sul framebuffer ~15 MB/s (memoria non in cache) **[misurato]**.
   - Costi misurati: frame completo 44 ms (`read()`) / 52 ms (copia da `mmap`); finestra 256×256 0,77 ms, 128×128 0,18 ms, 64×64 0,06 ms (copia da `mmap` riga per riga, più veloce di `pread` per riga).
@@ -83,7 +83,11 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
   - penna in prossimità/contatto → scansione a 30 Hz della zona attorno all'ultima posizione (+ margine);
   - sempre → scansione completa a 1–2 Hz (cambi pagina, menu, gomma ampia);
   - penna assente da N secondi → solo scansione lenta (risparmio batteria).
-- **Rotazione** (D13): rilevarla (es. `/sys/class/graphics/fb0/rotate`, oggi `3` in verticale, e/o geometria del framebuffer) e comunicarla al client; adeguare la mappatura penna → schermo. Come cambiano layout del framebuffer e coordinate penna in orizzontale va misurato (T6).
+- **Rotazione** (D13): leggere `/sys/class/graphics/fb0/rotate` (e la geometria: risoluzione, stride) a ogni scansione completa; il framebuffer contiene **sempre l'immagine dritta** come la vede l'utente, quindi il viewer non ruota ma si adatta alla dimensione **[misurato, T6/T6b]**. Mappatura penna grezza (X 0–15624, Y 0–20832) → pixel:
+  - `rotate` 3, verticale: 1860×2480, stride 1872 → `(X, Y) / 8,4`;
+  - `rotate` 1, verticale capovolto (quaderni): 1860×2480, stride 1872 → `(Xmax−X, Ymax−Y) / 8,4`;
+  - `rotate` 2, orizzontale (PDF): 2480×1860, stride 2480 → `(Ymax−Y, X) / 8,4`;
+  - `rotate` 0, orizzontale dall'altro lato: non misurato; per simmetria `(Y, Xmax−X) / 8,4` **[ipotesi]**.
 - **Standby** (D12): non impedirlo. Il demone deve sopravvivere a standby/risveglio o essere riavviato dal client; al risveglio va inviato un keyframe.
 - Trasporto: stdin/stdout del demone dentro la sessione SSH, su **WiFi** (D10).
 
@@ -120,7 +124,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 | R5 | Formato notebook proprietario | Accettato (D2) |
 | R6 | WiFi spento in standby → connessione persa durante la call | Accettato (D12): riconnessione automatica nel client; "keep reachable" attivo |
 | R7 | IP del Kindle via DHCP che cambia | Prenotazione sul router, oppure IP configurabile nel client |
-| R10 | In orizzontale framebuffer e/o coordinate penna potrebbero cambiare orientamento | Da misurare con T6 prima di implementare D13 |
+| R10 | In orizzontale framebuffer e/o coordinate penna potrebbero cambiare orientamento | **Chiarito** (T6/T6b): il framebuffer è sempre dritto, cambia la geometria in orizzontale e la mappatura della penna (vedi §4); resta da verificare `rotate` 0 |
 | R8 | Il server SSH sul Kindle è software di terzi, non testato dal suo autore sullo Scribe | Funziona sul nostro dispositivo; da tenere d'occhio |
 | R9 | Ritardo tratto → framebuffer misurato solo con granularità ~0,2 s | Da misurare con il demone (timestamp evento penna vs tile cambiata) |
 
@@ -133,8 +137,9 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 | **T3** — velocità di lettura | `read()` 100 MB/s, copia da `mmap` 86 MB/s, lettura in place 15 MB/s, RAM 592 MB/s | `tests/t3-*` |
 | **T4** — eventi penna | 360 Hz, hover con posizione e distanza, pressione 0–4095, tilt, scala ~8,3 | `tests/t4-*` |
 | **T5** — chi aggiorna lo schermo | **Rinviato** (serve solo per O2) | — |
-| **T6** — rotazione | **Da fare**: con il quaderno in orizzontale, rileggere i parametri del framebuffer (`rotate`, geometria), catturare un frame e registrare la penna ai 4 angoli | — |
-| **T7** — scala penna esatta | **Da fare**: leggere i range degli assi con `EVIOCGABS` (in T4 l'asse X non è arrivato al bordo destro) | — |
+| **T6** — rotazione nei quaderni | **Fatto**: solo verticale dritto/capovolto, niente orizzontale. Capovolto → `rotate` 3→1, framebuffer ancora dritto, coordinate penna ruotate di 180° | `tests/t6-*` |
+| **T7** — scala penna esatta | **Fatto**: X 0–15624, Y 0–20832 (8,4 px), pressione 0–4095, distanza 0–255, tilt ±9000; touch e `stylus-custom` in pixel schermo | `tests/t7-*` |
+| **T6b** — orizzontale (PDF) | **Fatto**: `rotate` 2, framebuffer 2480×1860 stride 2480 dritto; penna con assi scambiati `(Ymax−Y, X)/8,4` (3 angoli su 4 registrati) | `tests/t6b-*`, `tests/t6-data/landscape-fbinfo.txt` |
 
 ## 8. Roadmap
 

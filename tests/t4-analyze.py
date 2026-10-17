@@ -10,11 +10,12 @@ import struct
 import sys
 from pathlib import Path
 
-DATA = Path(__file__).parent / "t4-data"
+# Data dir: first argument, default tests/t4-data (T6 reuses this with t6-data).
+DATA = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "t4-data"
 EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
 ABS = {0: "x", 1: "y", 24: "pressure", 25: "distance", 26: "tilt_x", 27: "tilt_y"}
 KEY = {320: "tool_pen", 321: "tool_rubber", 330: "touch", 331: "stylus_btn", 332: "stylus_btn2"}
-FB_SCALE = 8.3  # pen units per screen pixel, estimated in T2
+FB_SCALE = 8.4  # pen units per screen pixel: 15624/1860 = 20832/2480 (T7)
 
 
 def read_events(path):
