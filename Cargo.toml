@@ -1,9 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/sender", "crates/fake-kindle", "crates/pc-client"]
+members = ["crates/protocol", "crates/sender", "crates/fake-kindle", "crates/pc-client", "crates/kindle-daemon"]
 exclude = ["tests/t3-mmap", "tests/t7-absinfo"]
 
 [workspace.package]
 edition = "2024"
 version = "0.1.0"
 publish = false
+
+[profile.release]
+strip = true

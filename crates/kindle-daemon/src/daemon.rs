@@ -1,0 +1,106 @@
+//! The daemon loop: wait for the pen or the next deadline, plan, capture,
+//! send. Generic over the screen and the pen so it runs on the PC in tests.
+
+use std::io::{self, Write};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use protocol::Rotation;
+use sender::{Commands, Frame, Rect, Region, Session, align_to_tiles};
+
+use crate::fb::FbGeometry;
+use crate::mapping::{PenRanges, raw_box_to_rect};
+use crate::pen::PenTracker;
+use crate::scheduler::{Plan, Scheduler, SchedulerConfig};
+
+pub trait Screen {
+    /// Re-reads the geometry and remaps memory if needed.
+    fn refresh(&mut self) -> io::Result<FbGeometry>;
+    /// Cheap read of the current geometry (no remap), checked every tick.
+    fn current(&mut self) -> io::Result<FbGeometry>;
+    fn copy_into(&self, dst: &mut Frame, rect: Rect);
+}
+
+pub trait PenInput {
+    /// Waits up to `timeout`, returning early when pen events are pending.
+    fn wait(&mut self, timeout: Duration) -> io::Result<()>;
+    fn drain(&mut self, tracker: &mut PenTracker) -> io::Result<()>;
+}
+
+pub struct DaemonConfig {
+    pub tile: usize,
+    pub sched: SchedulerConfig,
+    pub ranges: PenRanges,
+    pub max_frames: Option<u64>,
+}
+
+/// Runs until `max_frames` sends, until the client closes stdin
+/// (`commands.closed`) or until writing fails.
+pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
+    screen: &mut S,
+    pen: &mut P,
+    mut out: W,
+    commands: &Commands,
+    cfg: &DaemonConfig,
+) -> io::Result<()> {
+    let mut geo = screen.refresh()?;
+    let mut frame = Frame::new(geo.width, geo.height, geo.stride, 255);
+    let mut session = Session::new(cfg.tile);
+    let mut scheduler = Scheduler::new(cfg.sched);
+    let mut tracker = PenTracker::new();
+    let mut next_tick = Instant::now();
+    let mut was_active = false;
+    let mut frames = 0u64;
+    while cfg.max_frames.is_none_or(|max| frames < max) {
+        if commands.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if commands.keyframe.swap(false, Ordering::SeqCst) {
+            session.request_keyframe();
+        }
+        let now = Instant::now();
+        if now < next_tick {
+            pen.wait(next_tick - now)?;
+        }
+        pen.drain(&mut tracker)?;
+        // The pen reports ~360 times a second: between ticks its positions
+        // only accumulate. A pen arriving while idle is served at once.
+        let pen_arrived = tracker.state().near && !was_active;
+        if Instant::now() < next_tick && !pen_arrived {
+            continue;
+        }
+        let now = Instant::now();
+        let pen_rect = tracker
+            .take_raw_box()
+            .map(|(min, max)| raw_box_to_rect(min, max, cfg.ranges, geo.rotate, geo.width, geo.height));
+        // A rotation changes size and stride: never copy a window with the
+        // old geometry, go straight to a full capture with the new one.
+        let rotated = screen.current().map_or(true, |g| {
+            (g.width, g.height, g.stride, g.rotate) != (geo.width, geo.height, geo.stride, geo.rotate)
+        });
+        let need_full = session.needs_full() || rotated;
+        let plan = scheduler.plan(now, tracker.state().near, pen_rect, need_full, geo.width, geo.height);
+        match plan {
+            Plan::Full => {
+                let fresh = screen.refresh()?;
+                if (fresh.width, fresh.height, fresh.stride) != (geo.width, geo.height, geo.stride) {
+                    frame = Frame::new(fresh.width, fresh.height, fresh.stride, 255);
+                }
+                geo = fresh;
+                screen.copy_into(&mut frame, Rect::full(geo.width, geo.height));
+                session.send(&frame, Rotation::R0, Region::Full, &mut out)?;
+            }
+            Plan::Window(rect) => {
+                let aligned = align_to_tiles(rect, cfg.tile, geo.width, geo.height);
+                screen.copy_into(&mut frame, aligned);
+                session.send(&frame, Rotation::R0, Region::Rect(aligned), &mut out)?;
+            }
+            Plan::Nothing => session.send(&frame, Rotation::R0, Region::Nothing, &mut out)?,
+        }
+        frames += 1;
+        let after = Instant::now();
+        was_active = scheduler.is_active(after);
+        next_tick = scheduler.next_deadline(after);
+    }
+    Ok(())
+}

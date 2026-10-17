@@ -161,3 +161,53 @@ fn silent_command_times_out_before_hello() {
     let why = reason(&state);
     assert!(why.contains("nessuna risposta"), "reason: {why}");
 }
+
+#[test]
+fn command_exiting_before_hello_reports_exit_code() {
+    let state = shared();
+    let _conn = spawn(sh("exit 255".into()), Arc::clone(&state), Box::new(|| {}));
+    assert!(wait_for(&state, Duration::from_secs(3), disconnected));
+    let why = reason(&state);
+    assert!(why.contains("codice 255"), "reason: {why}");
+}
+
+#[test]
+fn bad_tiles_request_keyframe_at_most_once_per_second() {
+    let mut msgs = vec![
+        Message::Hello { version: 1 },
+        Message::Geometry { width: 128, height: 64, rotation: Rotation::R0 },
+    ];
+    for _ in 0..50 {
+        msgs.push(Message::Tile(Tile { x: 100, y: 0, w: 64, h: 64, pixels: vec![0; 64 * 64] }));
+    }
+    let path = fixture("bad-tiles.bin", &msgs, &[]);
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bad-tiles-requests.bin");
+    let _ = std::fs::remove_file(&out);
+    let state = shared();
+    let timeouts = Timeouts { hello: Duration::from_secs(2), stall: Duration::from_millis(300) };
+    let script = format!("cat '{}'; cat > '{}'", path.display(), out.display());
+    let conn = spawn_with(sh(script), Arc::clone(&state), Box::new(|| {}), timeouts);
+    assert!(wait_for(&state, Duration::from_secs(3), disconnected));
+    drop(conn);
+    let bytes = std::fs::read(&out).unwrap();
+    let mut cursor = std::io::Cursor::new(bytes);
+    let mut requests = 0;
+    while let Ok(m) = protocol::read_message(&mut cursor) {
+        assert_eq!(m, Message::RequestKeyframe);
+        requests += 1;
+    }
+    assert_eq!(requests, 1);
+}
+
+#[test]
+fn attempts_keep_growing_when_daemon_dies_after_hello() {
+    let path = fixture("hello-only.bin", &[Message::Hello { version: 1 }], &[]);
+    let counter = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("hello-only-count.txt");
+    let _ = std::fs::remove_file(&counter);
+    let script = format!("echo x >> '{}'; cat '{}'", counter.display(), path.display());
+    let conn = spawn(sh(script), shared(), Box::new(|| {}));
+    std::thread::sleep(Duration::from_millis(2500));
+    drop(conn);
+    let runs = std::fs::read_to_string(&counter).map(|s| s.lines().count()).unwrap_or(0);
+    assert!(runs <= 3, "{runs} runs in 2.5 s: the backoff restarted at every Hello");
+}

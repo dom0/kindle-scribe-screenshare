@@ -5,3 +5,4 @@ pub mod canvas;
 pub mod layout;
 pub mod connection;
 pub mod app;
+pub mod kindle;
