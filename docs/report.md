@@ -47,6 +47,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 | D13 | **Supporto alla rotazione**: verticale dritto e capovolto (quaderni) e orizzontale (PDF/libri annotati) | Scelta dell'utente. Nei quaderni il Kindle ruota solo di 180° e il framebuffer resta dritto (T6); l'orizzontale serve per annotare PDF e va misurato (T6b). Il demone rileva la rotazione, corregge le coordinate penna e la comunica al viewer quando l'immagine va ruotata |
 | D14 | Uso **solo su LAN/WiFi** fidata (casa); niente reti ospiti/aziendali | Scelta dell'utente: il WiFi basta, USB networking (O7) resta opzionale |
 | D15 | Il viewer è una **finestra normale** del desktop; la si condivide in Meet (o altro) come qualsiasi finestra | Scelta dell'utente: il modo di condivisione è ininfluente |
+| D16 | **Il client copia il demone in `/tmp` del Kindle a ogni avvio** (via ssh) e poi lo esegue | Scelta dell'utente: niente di permanente sul Kindle (`/tmp` è in RAM), gira sempre l'ultima versione; costo ~1 s all'avvio |
 
 ## 4. Architettura (fase 1)
 
