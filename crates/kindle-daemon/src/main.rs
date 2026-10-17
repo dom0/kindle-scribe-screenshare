@@ -4,12 +4,16 @@
 use std::io::{self, BufWriter};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::Parser;
 use kindle_daemon::daemon::{DaemonConfig, run_daemon};
 use kindle_daemon::device::EvdevPen;
 use kindle_daemon::fb::FbDevice;
 use kindle_daemon::scheduler::SchedulerConfig;
+
+/// The client pings about once a second.
+const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Parser)]
 #[command(about = "Kindle Scribe screen sender: speaks the viewer protocol on stdout")]
@@ -45,6 +49,12 @@ fn run(args: Args) -> io::Result<()> {
         return Ok(());
     }
     let commands = sender::spawn_command_reader(io::stdin());
+    // A client that vanished without closing the connection (PC suspended,
+    // laptop off the WiFi) stops pinging: quit instead of scanning for nobody.
+    sender::spawn_client_watchdog(&commands, CLIENT_TIMEOUT, || {
+        eprintln!("kindle-daemon: nessun segnale dal client da {} s, esco", CLIENT_TIMEOUT.as_secs());
+        std::process::exit(0);
+    });
     let out = BufWriter::new(io::stdout().lock());
     let cfg = DaemonConfig { tile: args.tile, sched: SchedulerConfig::default(), ranges, max_frames: args.max_frames };
     run_daemon(&mut screen, &mut pen, out, &commands, &cfg)

@@ -1,5 +1,5 @@
 use std::io::{self, Read, Write};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -113,14 +113,22 @@ pub struct Commands {
     pub keyframe: Arc<AtomicBool>,
     /// Set when the input ends (EOF or error): the client is gone.
     pub closed: Arc<AtomicBool>,
+    /// When the client last sent anything (Ping, RequestKeyframe…).
+    pub last_seen: Arc<Mutex<Instant>>,
 }
 
 /// Reads client commands on a background thread until EOF or an error.
 pub fn spawn_command_reader<R: Read + Send + 'static>(mut input: R) -> Commands {
-    let commands = Commands { keyframe: Arc::new(AtomicBool::new(false)), closed: Arc::new(AtomicBool::new(false)) };
+    let commands = Commands {
+        keyframe: Arc::new(AtomicBool::new(false)),
+        closed: Arc::new(AtomicBool::new(false)),
+        last_seen: Arc::new(Mutex::new(Instant::now())),
+    };
     let (keyframe, closed) = (Arc::clone(&commands.keyframe), Arc::clone(&commands.closed));
+    let last_seen = Arc::clone(&commands.last_seen);
     std::thread::spawn(move || {
         while let Ok(msg) = read_message(&mut input) {
+            *last_seen.lock().unwrap() = Instant::now();
             if msg == Message::RequestKeyframe {
                 keyframe.store(true, Ordering::SeqCst);
             }
@@ -128,6 +136,23 @@ pub fn spawn_command_reader<R: Read + Send + 'static>(mut input: R) -> Commands 
         closed.store(true, Ordering::SeqCst);
     });
     commands
+}
+
+/// Calls `on_timeout` (once, from its own thread) when the client has sent
+/// nothing for `timeout`. Runs apart from the send loop, so it also fires
+/// while a write is blocked on a connection that went silent.
+pub fn spawn_client_watchdog(commands: &Commands, timeout: Duration, on_timeout: impl FnOnce() + Send + 'static) {
+    let last_seen = Arc::clone(&commands.last_seen);
+    std::thread::spawn(move || {
+        loop {
+            let idle = last_seen.lock().unwrap().elapsed();
+            if idle >= timeout {
+                on_timeout();
+                return;
+            }
+            std::thread::sleep((timeout - idle).min(Duration::from_millis(100)));
+        }
+    });
 }
 
 pub struct RunConfig {
@@ -352,6 +377,29 @@ mod tests {
                 std::thread::park();
             }
         }
+    }
+
+    #[test]
+    fn watchdog_fires_without_client_messages() {
+        let commands = spawn_command_reader(OpenInput);
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_client_watchdog(&commands, Duration::from_millis(100), move || tx.send(()).unwrap());
+        rx.recv_timeout(Duration::from_millis(500)).expect("watchdog did not fire");
+    }
+
+    #[test]
+    fn watchdog_stays_quiet_while_pings_arrive() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        let commands = spawn_command_reader(reader);
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_client_watchdog(&commands, Duration::from_millis(150), move || tx.send(()).unwrap());
+        for _ in 0..10 {
+            write_message(&mut writer, &Message::Ping).unwrap();
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        assert!(rx.try_recv().is_err(), "fired while pings were arriving");
+        rx.recv_timeout(Duration::from_millis(600)).expect("did not fire after the pings stopped");
+        drop(writer);
     }
 
     #[test]

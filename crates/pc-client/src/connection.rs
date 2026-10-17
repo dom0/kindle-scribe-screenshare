@@ -27,6 +27,9 @@ pub struct Shared {
     pub status: Status,
 }
 
+/// How often the client tells the daemon it is still there (on FrameEnd).
+const PING_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Delay before the next attempt, by number of failed attempts in a row.
 pub fn backoff(attempt: u32) -> Duration {
     Duration::from_millis(match attempt {
@@ -224,6 +227,7 @@ fn read_loop(
     activity.hello.store(true, Ordering::SeqCst);
     set_status(shared, Status::Connected, notify);
     let mut last_keyframe_request: Option<Instant> = None;
+    let mut last_ping: Option<Instant> = None;
     loop {
         let msg = match read_message(&mut stdout) {
             Ok(msg) => msg,
@@ -245,6 +249,13 @@ fn read_loop(
             // Only a session that delivers frames resets the backoff: a
             // daemon dying right after Hello keeps backing off.
             *attempt = 0;
+            // Keepalive: the daemon quits after a few seconds without news.
+            if last_ping.is_none_or(|t| t.elapsed() >= PING_INTERVAL) {
+                last_ping = Some(Instant::now());
+                if let Some(input) = stdin.as_mut() {
+                    let _ = write_message(input, &Message::Ping).and_then(|()| input.flush());
+                }
+            }
             notify();
         }
     }

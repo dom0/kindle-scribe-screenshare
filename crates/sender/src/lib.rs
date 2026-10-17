@@ -10,4 +10,4 @@ pub use region::{Rect, Region};
 pub use tiles::{TileDiffer, align_to_tiles};
 mod session;
 
-pub use session::{Commands, FrameSource, RunConfig, Session, run, spawn_command_reader};
+pub use session::{Commands, FrameSource, RunConfig, Session, run, spawn_client_watchdog, spawn_command_reader};

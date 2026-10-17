@@ -114,7 +114,11 @@ fn pen_near_at(x: i32, y: i32) -> Vec<InputEvent> {
 }
 
 fn commands(closed: bool) -> Commands {
-    Commands { keyframe: Arc::new(AtomicBool::new(false)), closed: Arc::new(AtomicBool::new(closed)) }
+    Commands {
+        keyframe: Arc::new(AtomicBool::new(false)),
+        closed: Arc::new(AtomicBool::new(closed)),
+        last_seen: Arc::new(Mutex::new(Instant::now())),
+    }
 }
 
 fn config(sched: SchedulerConfig, max_frames: u64) -> DaemonConfig {
