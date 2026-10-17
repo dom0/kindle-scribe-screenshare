@@ -84,7 +84,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
   - penna in prossimità/contatto → scansione a 30 Hz della zona attorno all'ultima posizione (+ margine);
   - sempre → scansione completa a 1–2 Hz (cambi pagina, menu, gomma ampia);
   - penna assente da N secondi → solo scansione lenta (risparmio batteria).
-- **Rotazione** (D13): leggere `/sys/class/graphics/fb0/rotate` (e la geometria: risoluzione, stride) a ogni scansione completa; il framebuffer contiene **sempre l'immagine dritta** come la vede l'utente, quindi il viewer non ruota ma si adatta alla dimensione **[misurato, T6/T6b]**. Mappatura penna grezza (X 0–15624, Y 0–20832) → pixel:
+- **Rotazione** (D13): leggere rotazione e geometria dal driver (`FBIOGET_VSCREENINFO`; stride da `/sys/class/graphics/fb0/stride`) a ogni ciclo, con una cattura completa appena cambiano; il framebuffer contiene **sempre l'immagine dritta** come la vede l'utente, quindi il viewer non ruota ma si adatta alla dimensione **[misurato, T6/T6b]**. Mappatura penna grezza (X 0–15624, Y 0–20832) → pixel:
   - `rotate` 3, verticale: 1860×2480, stride 1872 → `(X, Y) / 8,4`;
   - `rotate` 1, verticale capovolto (quaderni): 1860×2480, stride 1872 → `(Xmax−X, Ymax−Y) / 8,4`;
   - `rotate` 2, orizzontale (PDF): 2480×1860, stride 2480 → `(Ymax−Y, X) / 8,4`;
@@ -120,12 +120,13 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 |----|---------------------|-------|
 | R1 | Tratti nel framebuffer solo a fine segno | **Escluso nel Notebook** (T2); **presente nei PDF** (Fase 1): candidata O3 |
 | R2 | Framebuffer non in cache → letture lente | **Confermato ma gestibile**: copia a blocchi in RAM, mai elaborare in place (T3) |
-| R3 | Consumo batteria (scansione + WiFi) | Da misurare in fase 1 |
+| R3 | Consumo batteria (scansione + WiFi) | CPU misurata in Fase 1: `kindle-daemon` 2–8% mentre si scrive, ~1 scansione al secondo a riposo; consumo di batteria vero ancora da misurare (Fase 2) |
 | R4 | Un aggiornamento firmware potrebbe togliere l'accesso root o cambiare framebuffer e input | Aperto: testato solo sul firmware 5.19.3 |
 | R5 | Formato notebook proprietario | Accettato (D2) |
 | R6 | WiFi spento in standby → connessione persa durante la call | Accettato (D12): riconnessione automatica nel client; "keep reachable" attivo |
 | R7 | IP del Kindle via DHCP che cambia | Prenotazione sul router, oppure IP configurabile nel client |
 | R10 | In orizzontale framebuffer e/o coordinate penna potrebbero cambiare orientamento | **Chiarito** (T6/T6b): il framebuffer è sempre dritto, cambia la geometria in orizzontale e la mappatura della penna (vedi §4); resta da verificare `rotate` 0 |
+| R11 | `/tmp` (= `/var/tmp`) è scrivibile da tutti senza sticky bit e sul Kindle girano processi non root: in teoria uno di loro potrebbe sostituire `/tmp/kindle-daemon` prima che root lo esegua | **Accettato** dall'utente (prototipo a uso personale); alternativa pronta: `/var/kindle-screenshare/` (RAM, solo root) |
 | R8 | Il server SSH sul Kindle è software di terzi, non testato dal suo autore sullo Scribe | Funziona sul nostro dispositivo; da tenere d'occhio |
 | R9 | Ritardo tratto → framebuffer misurato solo con granularità ~0,2 s | Da misurare con il demone (timestamp evento penna vs tile cambiata) |
 
@@ -161,16 +162,8 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 
 - `docs/report.md` — questo documento
 - `build-kindle.sh`, `docker/Dockerfile` — build per il Kindle in Docker
-- `tests/` — script, dati e risultati dei test T2–T4 e del benchmark `mmap` (`tests/t3-mmap/`)
-
----
-
-## Fonti
-
-- FBInk + xdamage: https://www.mobileread.com/forums/showthread.php?p=3902531
-- Refresh tramite ioctl specifici: https://git.blob42.xyz/Archives/koreader/raw/commit/01224e5f495a7b09e536dec3b43c5a94d9da2912/doc/Porting.md
-- emberpad (Kindle Scribe come drawing pad per Linux): https://codeberg.org/wgrav/emberpad
-
+- `tests/` — script, dati e risultati dei test T2–T7 e del benchmark `mmap` (`tests/t3-mmap/`)
+- `crates/` — `protocol`, `sender`, `fake-kindle`, `pc-client`, `kindle-daemon`; `./cargo.sh` per compilare sul PC
 
 ## Come si usa (Fase 1)
 
@@ -179,3 +172,11 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 3. Avviare dal PC: `./target/release/pc-client --kindle root@192.168.1.161 --identity ~/.ssh/id_ed225519`.
 4. Da un altro computer via waypipe: `waypipe ssh dmt@<PC> 'sh -c "cd ~/Progetti/kindle-scribe-screenshare && ./target/release/pc-client --kindle root@192.168.1.161 --identity ~/.ssh/id_ed225519"'`.
 5. In call: condividere la finestra **Kindle Scribe**.
+
+---
+
+## Fonti
+
+- FBInk + xdamage: https://www.mobileread.com/forums/showthread.php?p=3902531
+- Refresh tramite ioctl specifici: https://git.blob42.xyz/Archives/koreader/raw/commit/01224e5f495a7b09e536dec3b43c5a94d9da2912/doc/Porting.md
+- emberpad (Kindle Scribe come drawing pad per Linux): https://codeberg.org/wgrav/emberpad
