@@ -23,6 +23,10 @@ impl Screen for FbDevice {
         FbDevice::current(self)
     }
 
+    fn probe(&self, row_step: usize) -> u64 {
+        FbDevice::probe(self, row_step)
+    }
+
     fn copy_into(&self, dst: &mut Frame, rect: Rect) {
         FbDevice::copy_into(self, dst, rect)
     }
@@ -34,6 +38,8 @@ pub struct EvdevPen {
     file: File,
     buf: Vec<u8>,
     seeded: bool,
+    /// The touchscreen, only to notice fingers (page turns); read-only.
+    touch: Option<File>,
 }
 
 #[repr(C)]
@@ -55,7 +61,13 @@ const fn eviocg(nr: u32, size: usize) -> u32 {
 impl EvdevPen {
     pub fn open(path: &Path) -> io::Result<EvdevPen> {
         let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
-        Ok(EvdevPen { file, buf: vec![0; 64 * EVENT_SIZE], seeded: false })
+        Ok(EvdevPen { file, buf: vec![0; 64 * EVENT_SIZE], seeded: false, touch: None })
+    }
+
+    /// Also watch the touchscreen (O_RDONLY | O_NONBLOCK, never grabbed).
+    pub fn open_touch(&mut self, path: &Path) -> io::Result<()> {
+        self.touch = Some(OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?);
+        Ok(())
     }
 
     fn absinfo(&self, code: u32) -> io::Result<InputAbsinfo> {
@@ -91,10 +103,14 @@ impl EvdevPen {
 
 impl PenInput for EvdevPen {
     fn wait(&mut self, timeout: Duration) -> io::Result<()> {
-        let mut fd = libc::pollfd { fd: self.file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let pollfd = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let mut fds = vec![pollfd(self.file.as_raw_fd())];
+        if let Some(touch) = &self.touch {
+            fds.push(pollfd(touch.as_raw_fd()));
+        }
         let ms = timeout.as_millis().min(i32::MAX as u128) as libc::c_int;
-        // SAFETY: one valid pollfd.
-        let r = unsafe { libc::poll(&mut fd, 1, ms) };
+        // SAFETY: fds holds valid pollfds.
+        let r = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
         if r < 0 {
             let e = io::Error::last_os_error();
             if e.kind() != io::ErrorKind::Interrupted {
@@ -126,5 +142,22 @@ impl PenInput for EvdevPen {
             tracker.seed(self.query_state()?);
         }
         Ok(())
+    }
+
+    fn take_touch(&mut self) -> io::Result<bool> {
+        let Some(touch) = self.touch.as_mut() else {
+            return Ok(false);
+        };
+        let mut touched = false;
+        loop {
+            match touch.read(&mut self.buf) {
+                Ok(0) => break,
+                Ok(_) => touched = true,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(touched)
     }
 }

@@ -49,6 +49,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 | D15 | Il viewer è una **finestra normale** del desktop; la si condivide in Meet (o altro) come qualsiasi finestra | Scelta dell'utente: il modo di condivisione è ininfluente |
 | D16 | **Il client copia il demone in `/tmp` del Kindle a ogni avvio** (via ssh) e poi lo esegue | Scelta dell'utente: niente di permanente sul Kindle (`/tmp` è in RAM), gira sempre l'ultima versione; costo ~1 s all'avvio |
 | D17 | **Puntatore laser**: con la penna vicina ma non a contatto, il viewer mostra un puntino rosso (#E53935, 9 px, bordo bianco) dove si trova la penna; sparisce al contatto, allontanando la penna, dopo 500 ms senza aggiornamenti o se il Kindle è disconnesso; sempre attivo | Scelta dell'utente, come il cursore della Wacom in Xournal++. Il demone invia la posizione a ogni ciclo (~30 Hz) con il nuovo messaggio `Pen` (protocollo v2) |
+| D18 | **Sentinella dopo un tocco**: il demone legge anche `/dev/input/touch` (sola lettura); dopo un tocco campiona 1 riga su 16 ogni 20 ms per 2 s e al primo cambiamento fa una scansione completa, più un'altra 200 ms dopo | Scelta dell'utente invece di scansioni complete ravvicinate (≈15% contro ≈60% di un core durante lo scorrimento); misurata con T8 |
 
 ## 4. Architettura (fase 1)
 
@@ -109,7 +110,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 
 - **O1 — XDamage**: ricevere i rettangoli modificati da X11 invece di scansionare. Contro: il percorso a bassa latenza dei tratti potrebbe scavalcare X **[ipotesi]**.
 - **O2 — Hook sugli ioctl di refresh e-ink** (`LD_PRELOAD` o kprobe/ftrace): ogni aggiornamento visibile ne passa uno con il rettangolo **[ipotesi]**. Richiede T5 (`strace` compilato per ARM). Fragile agli aggiornamenti.
-- **O3 — Overlay tratto da eventi penna**: **non necessario**, T2 mostra che il framebuffer si aggiorna durante il tratto.
+- **O3 — Overlay tratto da eventi penna**: non serve nel Notebook (T2). Nei PDF il framebuffer si aggiorna a fine segno (Fase 1), ma **wontfix** per decisione dell'utente (17/10/2026): al momento non interessa.
 - **O4 — Kindle come tavoletta per il PC (`uinput`)**: stesso canale eventi penna (360 Hz, pressione, tilt disponibili). Riferimento: emberpad **[fonte]**.
 - **O5 — App di disegno custom sul Kindle** con formato aperto: solo se il formato Notebook diventa un problema.
 - **O6 — Mirroring PC → Kindle**: scartato (limiti dell'e-ink).
@@ -119,7 +120,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 
 | ID | Rischio / incognita | Stato |
 |----|---------------------|-------|
-| R1 | Tratti nel framebuffer solo a fine segno | **Escluso nel Notebook** (T2); **presente nei PDF** (Fase 1): candidata O3 |
+| R1 | Tratti nel framebuffer solo a fine segno | **Escluso nel Notebook** (T2); presente nei PDF (Fase 1), accettato: O3 wontfix |
 | R2 | Framebuffer non in cache → letture lente | **Confermato ma gestibile**: copia a blocchi in RAM, mai elaborare in place (T3) |
 | R3 | Consumo batteria (scansione + WiFi) | CPU misurata in Fase 1: `kindle-daemon` 2–8% mentre si scrive, ~1 scansione al secondo a riposo; consumo di batteria vero ancora da misurare (Fase 2) |
 | R4 | Un aggiornamento firmware potrebbe togliere l'accesso root o cambiare framebuffer e input | Aperto: testato solo sul firmware 5.19.3 |
@@ -144,12 +145,13 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 | **T7** — scala penna esatta | **Fatto**: X 0–15624, Y 0–20832 (8,4 px), pressione 0–4095, distanza 0–255, tilt ±9000; touch e `stylus-custom` in pixel schermo | `tests/t7-*` |
 | **T6b** — orizzontale (PDF) | **Fatto**: `rotate` 2, framebuffer 2480×1860 stride 2480 dritto; penna con assi scambiati `(Ymax−Y, X)/8,4` (3 angoli su 4 registrati) | `tests/t6b-*`, `tests/t6-data/landscape-fbinfo.txt` |
 | **Fase 1 end-to-end** (17/10) | **Funziona**: scrittura, gomma, evidenziatore e rotazioni in tempo reale nel Notebook; PDF in orizzontale con tratti al posto giusto; `kindle-daemon` al 2–8% di CPU mentre si scrive (14 MB), dropbear ~0% (D10 confermata); cambio pagina visibile in ~1,5–2 s; modalità aereo → "disconnesso" e riconnessione automatica; chiudendo il viewer il demone esce. Nei **PDF** il tratto arriva nel framebuffer a fine segno (R1 solo nei PDF) | uso via waypipe dal portatile |
+| **T8** — cambio pagina (17/10) | Il Kindle ridisegna la pagina **~0,25–0,3 s dopo che il dito tocca** (prima di staccarlo), in un colpo solo. Con la sentinella del demone (campione di 1 riga su 16 ogni 20 ms per 2 s dopo un tocco, poi scansione completa) il cambio pagina compare nel viewer in **meno di 0,5 s** (prima 1,5–2 s) | `tests/t8-*` |
 
 ## 8. Roadmap
 
 1. **Fase 0 (PC, senza Kindle):** "Kindle finto" che genera frame/tile di test → protocollo → viewer in finestra nativa.
 2. **Fase 1:** ~~accesso SSH~~ ✔ · ~~test T1–T4~~ ✔ · ~~T6/T6b/T7~~ ✔ · ~~demone con scansione guidata dalla penna, avviato dal client via SSH, con rotazione e riconnessione~~ ✔ (17/10/2026).
-3. **Fase 2:** tuning (dimensione tile, compressione, frequenze, batteria); cambio pagina più rapido (es. scansioni complete ravvicinate per ~2 s dopo un evento del touch); **O3 per i PDF** (anteprima del tratto dagli eventi penna, perché lì il framebuffer si aggiorna a fine segno); punti minori rimandati in Fase 0.
+3. **Fase 2:** tuning (dimensione tile, compressione, frequenze, batteria); ~~cambio pagina più rapido~~ ✔ (D18); punti minori rimandati in Fase 0.
 4. **Fase 3:** valutazione O1/O2 come ottimizzazione (con T5), eventuale O4/O7.
 
 ## 9. Decisioni aperte

@@ -1,0 +1,18 @@
+# geometry FbGeometry { width: 1860, height: 2480, stride: 1872, yoffset: 0, virtual_height: 4960, rotate: 3 }; sampling 1 row in 16 every 20 ms for 30 s after the first touch
+     0 first touch (recording starts)
+   169 fb change (sample took 2327 us)
+   405 touch up
+  4697 touch down
+  5010 fb change (sample took 2644 us)
+  5233 touch up
+  8935 touch down
+  9246 fb change (sample took 1833 us)
+  9354 touch up
+ 12738 touch down
+ 12968 fb change (sample took 2675 us)
+ 13177 touch up
+ 16475 touch down
+ 16729 fb change (sample took 2710 us)
+ 16882 touch up
+# done, fingers still down: 0
+exit=0
