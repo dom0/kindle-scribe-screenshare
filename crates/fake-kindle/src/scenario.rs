@@ -1,7 +1,7 @@
 //! Simulated Kindle Scribe screens. Scenario time advances 1/30 s per
 //! captured frame, independent of the pacing, so runs are deterministic.
 
-use protocol::Rotation;
+use protocol::{PenPhase, Rotation};
 use sender::{Frame, FrameSource};
 
 // Same geometry as the device (report §4).
@@ -24,6 +24,11 @@ const WAVE_HZ: f64 = 3.0;
 const WRITE_ABOVE_LINE: f64 = 40.0;
 const STROKE: usize = 4;
 
+// Handwriting comes in "words": the pen writes, then hovers (laser
+// pointer) while it moves on without ink.
+const WRITE_SECS: f64 = 1.0;
+const HOVER_SECS: f64 = 0.5;
+
 const PAGE_SECS: f64 = 3.0;
 const ROTATE_SECS: f64 = 4.0;
 
@@ -44,8 +49,10 @@ pub struct Scenario {
     page: Option<u64>,
     /// Pen distance (px) at which the current handwritten page started.
     page_start: f64,
-    /// Last pen position and the line it was on.
+    /// Last inked pen position and the line it was on.
     last_pen: Option<(f64, f64, usize)>,
+    /// Pen reported with the frame (laser pointer).
+    pointer: Option<(u16, u16, PenPhase)>,
 }
 
 impl Scenario {
@@ -57,6 +64,7 @@ impl Scenario {
             page: None,
             page_start: 0.0,
             last_pen: None,
+            pointer: None,
         }
     }
 
@@ -93,6 +101,13 @@ impl Scenario {
         let x = LEFT_MARGIN + s % LINE_LENGTH;
         let y = line_y as f64 - WRITE_ABOVE_LINE
             + WAVE_AMPLITUDE * (2.0 * std::f64::consts::PI * WAVE_HZ * t).sin();
+        let hovering = t % (WRITE_SECS + HOVER_SECS) >= WRITE_SECS;
+        let phase = if hovering { PenPhase::Hover } else { PenPhase::Touching };
+        self.pointer = Some((x.max(0.0) as u16, y.max(0.0) as u16, phase));
+        if hovering {
+            self.last_pen = None; // the next word starts a new stroke
+            return;
+        }
         let from = match self.last_pen {
             Some((px, py, pl)) if pl == line => (px, py),
             _ => (x, y), // pen lifted between lines: start a new stroke
@@ -133,6 +148,10 @@ impl FrameSource for Scenario {
         }
         self.n += 1;
         &self.frame
+    }
+
+    fn pointer(&self) -> Option<(u16, u16, PenPhase)> {
+        self.pointer
     }
 
     /// Rotation of the frame that the next `capture` returns.

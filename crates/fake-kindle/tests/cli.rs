@@ -2,7 +2,7 @@ use std::io::{Cursor, Read};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use protocol::{Message, ProtocolError, Rotation, read_message};
+use protocol::{Message, PenPhase, ProtocolError, Rotation, read_message};
 
 const BIN: &str = env!("CARGO_BIN_EXE_fake-kindle");
 
@@ -44,7 +44,7 @@ fn tiles_per_frame(msgs: &[Message]) -> Vec<usize> {
 fn emits_valid_stream() {
     let (msgs, status) = run_to_end(&["--max-frames", "5", "--fps", "1000"]);
     assert!(status.success());
-    assert_eq!(msgs[0], Message::Hello { version: 1 });
+    assert_eq!(msgs[0], Message::Hello { version: protocol::VERSION });
     assert_eq!(msgs[1], Message::Geometry { width: 1860, height: 2480, rotation: Rotation::R0 });
     let keyframe_area: usize = msgs
         .iter()
@@ -81,7 +81,7 @@ fn exits_when_reader_goes_away() {
     let mut child = Command::new(BIN).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let _stdin = child.stdin.take(); // keep stdin open: the exit must come from stdout
     let mut stdout = child.stdout.take().unwrap();
-    assert_eq!(read_message(&mut stdout).unwrap(), Message::Hello { version: 1 });
+    assert_eq!(read_message(&mut stdout).unwrap(), Message::Hello { version: protocol::VERSION });
     drop(stdout);
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -110,7 +110,7 @@ fn pages_scenario_changes_page_every_3s() {
 fn exits_when_input_closes() {
     let mut child = Command::new(BIN).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut stdout = child.stdout.take().unwrap();
-    assert_eq!(read_message(&mut stdout).unwrap(), Message::Hello { version: 1 });
+    assert_eq!(read_message(&mut stdout).unwrap(), Message::Hello { version: protocol::VERSION });
     // Keep reading in the background so only the closed stdin can stop it.
     std::thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
     drop(child.stdin.take());
@@ -126,4 +126,18 @@ fn exits_when_input_closes() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn writing_reports_pointer_while_hovering() {
+    let (msgs, status) = run_to_end(&["--scenario", "writing", "--max-frames", "60", "--fps", "1000"]);
+    assert!(status.success());
+    let phases: Vec<PenPhase> = msgs
+        .iter()
+        .filter_map(|m| match m {
+            Message::Pen { phase, .. } => Some(*phase),
+            _ => None,
+        })
+        .collect();
+    assert!(phases.contains(&PenPhase::Hover) && phases.contains(&PenPhase::Touching), "{phases:?}");
 }

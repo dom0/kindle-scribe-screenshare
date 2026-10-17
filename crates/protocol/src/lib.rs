@@ -7,13 +7,15 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
-pub const VERSION: u16 = 1;
+/// 2: adds `Pen` (laser pointer).
+pub const VERSION: u16 = 2;
 pub const MAX_MESSAGE_LEN: u32 = 16 * 1024 * 1024;
 
 const TYPE_HELLO: u8 = 0x01;
 const TYPE_GEOMETRY: u8 = 0x02;
 const TYPE_TILE: u8 = 0x03;
 const TYPE_FRAME_END: u8 = 0x04;
+const TYPE_PEN: u8 = 0x05;
 const TYPE_REQUEST_KEYFRAME: u8 = 0x10;
 
 const CODEC_RAW: u8 = 0;
@@ -44,6 +46,29 @@ impl Rotation {
     }
 }
 
+/// Where the pen is relative to the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PenPhase {
+    Far,
+    Hover,
+    Touching,
+}
+
+impl PenPhase {
+    pub fn from_u8(v: u8) -> Option<PenPhase> {
+        match v {
+            0 => Some(PenPhase::Far),
+            1 => Some(PenPhase::Hover),
+            2 => Some(PenPhase::Touching),
+            _ => None,
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
+
 /// A rectangle of the screen; `pixels` holds `w * h` grey bytes, row by row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tile {
@@ -61,6 +86,8 @@ pub enum Message {
     Tile(Tile),
     FrameEnd { seq: u32 },
     RequestKeyframe,
+    /// Pen position in screen pixels (laser pointer while hovering).
+    Pen { x: u16, y: u16, phase: PenPhase },
 }
 
 #[derive(Debug)]
@@ -139,6 +166,12 @@ pub fn write_message<W: Write>(w: &mut W, msg: &Message) -> io::Result<()> {
             TYPE_FRAME_END
         }
         Message::RequestKeyframe => TYPE_REQUEST_KEYFRAME,
+        Message::Pen { x, y, phase } => {
+            body.extend(x.to_le_bytes());
+            body.extend(y.to_le_bytes());
+            body.push(phase.as_u8());
+            TYPE_PEN
+        }
     };
     let len = u32::try_from(body.len() + 1)
         .ok()
@@ -205,6 +238,11 @@ pub fn read_message<R: Read>(r: &mut R) -> Result<Message, ProtocolError> {
         }
         TYPE_FRAME_END => Message::FrameEnd { seq: body.u32()? },
         TYPE_REQUEST_KEYFRAME => Message::RequestKeyframe,
+        TYPE_PEN => Message::Pen {
+            x: body.u16()?,
+            y: body.u16()?,
+            phase: PenPhase::from_u8(body.u8()?).ok_or(ProtocolError::Malformed("pen phase out of range"))?,
+        },
         other => return Err(ProtocolError::UnknownType(other)),
     };
     if !body.0.is_empty() {
@@ -278,6 +316,9 @@ mod tests {
             tile(4, 2, vec![0, 1, 2, 3, 4, 5, 6, 7]),
             Message::FrameEnd { seq: 42 },
             Message::RequestKeyframe,
+            Message::Pen { x: 500, y: 600, phase: PenPhase::Hover },
+            Message::Pen { x: 0, y: 0, phase: PenPhase::Far },
+            Message::Pen { x: 2479, y: 1859, phase: PenPhase::Touching },
         ];
         for msg in msgs {
             assert_eq!(decode(&encode(&msg)).unwrap(), msg);
@@ -337,6 +378,12 @@ mod tests {
         let mut bytes = encode(&tile(64, 64, vec![255; 64 * 64]));
         assert_eq!(bytes[13], 1);
         bytes[14..18].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(decode(&bytes), Err(ProtocolError::Malformed(_))));
+    }
+
+    #[test]
+    fn bad_pen_phase_rejected() {
+        let bytes = [6, 0, 0, 0, 0x05, 0xF4, 0x01, 0x58, 0x02, 9];
         assert!(matches!(decode(&bytes), Err(ProtocolError::Malformed(_))));
     }
 

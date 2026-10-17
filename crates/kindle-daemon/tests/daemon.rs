@@ -8,7 +8,7 @@ use kindle_daemon::fb::{FbGeometry, copy_rect};
 use kindle_daemon::mapping::PenRanges;
 use kindle_daemon::pen::{InputEvent, PenTracker};
 use kindle_daemon::scheduler::SchedulerConfig;
-use protocol::{Message, ProtocolError, Rotation, read_message};
+use protocol::{Message, PenPhase, ProtocolError, Rotation, read_message};
 use sender::{Commands, Frame, Rect};
 
 const PORTRAIT: FbGeometry = FbGeometry { width: 1860, height: 2480, stride: 1872, yoffset: 0, virtual_height: 2480, rotate: 3 };
@@ -158,7 +158,7 @@ fn daemon_sends_keyframe_then_heartbeats() {
     let mut out = Vec::new();
     run_daemon(&mut FakeScreen::new(white_buffer()), &mut FakePen::silent(), &mut out, &commands(false), &config(fast_full(), 3)).unwrap();
     let msgs = decode(&out);
-    assert_eq!(msgs[0], Message::Hello { version: 1 });
+    assert_eq!(msgs[0], Message::Hello { version: protocol::VERSION });
     assert_eq!(msgs[1], Message::Geometry { width: 1860, height: 2480, rotation: Rotation::R0 });
     assert_eq!(tile_area(&msgs), 1860 * 2480);
     assert_eq!(frames(&msgs).len(), 3);
@@ -268,4 +268,21 @@ fn rotation_while_active_forces_full_before_any_window() {
     let third = &msgs[ends[1] + 1..ends[2]];
     assert_eq!(third.first(), Some(&Message::Geometry { width: 2480, height: 1860, rotation: Rotation::R0 }), "{:?}", &third[..third.len().min(2)]);
     assert_eq!(tile_area(third), 2480 * 1860);
+}
+
+#[test]
+fn hovering_pen_sends_pointer_then_hides_on_touch() {
+    let sched = SchedulerConfig {
+        full_interval_idle: Duration::from_secs(10),
+        full_interval_active: Duration::from_secs(10),
+        ..Default::default()
+    };
+    let touch = vec![InputEvent { kind: 1, code: 330, value: 1 }, InputEvent { kind: 0, code: 0, value: 0 }];
+    let mut pen = FakePen { drains: 0, script: vec![(2, pen_near_at(4200, 5040), None), (4, touch, None)] };
+    let mut out = Vec::new();
+    run_daemon(&mut FakeScreen::new(white_buffer()), &mut pen, &mut out, &commands(false), &config(sched, 5)).unwrap();
+    let pens: Vec<Message> = decode(&out).into_iter().filter(|m| matches!(m, Message::Pen { .. })).collect();
+    assert_eq!(pens.first(), Some(&Message::Pen { x: 500, y: 600, phase: PenPhase::Hover }), "{pens:?}");
+    let touched = pens.iter().position(|m| matches!(m, Message::Pen { phase: PenPhase::Touching, .. })).expect("no touch");
+    assert!(pens[touched..].iter().all(|m| !matches!(m, Message::Pen { phase: PenPhase::Hover, .. })), "{pens:?}");
 }

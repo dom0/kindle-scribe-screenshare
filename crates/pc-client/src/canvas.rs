@@ -1,6 +1,8 @@
 //! The Kindle screen as last received, rebuilt from protocol messages.
 
-use protocol::{Message, Rotation};
+use std::time::Instant;
+
+use protocol::{Message, PenPhase, Rotation};
 
 /// Region of the canvas changed since the UI last uploaded it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +23,14 @@ impl DirtyRect {
     }
 }
 
+/// Where the hovering pen was last reported, in screen pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pointer {
+    pub x: u16,
+    pub y: u16,
+    pub at: Instant,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum CanvasError {
     /// A tile arrived before any geometry.
@@ -37,6 +47,8 @@ pub struct Canvas {
     pub pixels: Vec<u8>,
     /// Bumped whenever size or rotation change: the UI rebuilds its texture.
     pub generation: u64,
+    /// Laser pointer: set while the pen hovers, cleared when it touches or leaves.
+    pub pointer: Option<Pointer>,
     has_geometry: bool,
     dirty: Option<DirtyRect>,
 }
@@ -49,6 +61,7 @@ impl Canvas {
             rotation: Rotation::R0,
             pixels: Vec::new(),
             generation: 0,
+            pointer: None,
             has_geometry: false,
             dirty: None,
         }
@@ -88,6 +101,9 @@ impl Canvas {
                 let rect = DirtyRect { x, y, w, h };
                 self.dirty = Some(self.dirty.map_or(rect, |d| d.union(rect)));
             }
+            Message::Pen { x, y, phase } => {
+                self.pointer = (*phase == PenPhase::Hover).then(|| Pointer { x: *x, y: *y, at: Instant::now() });
+            }
             Message::Hello { .. } | Message::FrameEnd { .. } | Message::RequestKeyframe => {}
         }
         Ok(())
@@ -107,7 +123,7 @@ impl Default for Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::Tile;
+    use protocol::{PenPhase, Tile};
 
     fn geometry(width: u16, height: u16, rotation: Rotation) -> Message {
         Message::Geometry { width, height, rotation }
@@ -168,6 +184,18 @@ mod tests {
         assert_eq!(canvas.apply(&tile(100, 0, 0)), Err(CanvasError::OutOfBounds));
         assert!(canvas.pixels.iter().all(|&p| p == 255));
         assert_eq!(canvas.take_dirty(), None);
+    }
+
+    #[test]
+    fn pen_hover_sets_pointer_and_touch_or_far_clears_it() {
+        let mut canvas = canvas_128x64();
+        canvas.apply(&Message::Pen { x: 10, y: 20, phase: PenPhase::Hover }).unwrap();
+        assert_eq!(canvas.pointer.map(|p| (p.x, p.y)), Some((10, 20)));
+        canvas.apply(&Message::Pen { x: 11, y: 21, phase: PenPhase::Touching }).unwrap();
+        assert_eq!(canvas.pointer, None);
+        canvas.apply(&Message::Pen { x: 12, y: 22, phase: PenPhase::Hover }).unwrap();
+        canvas.apply(&Message::Pen { x: 12, y: 22, phase: PenPhase::Far }).unwrap();
+        assert_eq!(canvas.pointer, None);
     }
 
     #[test]
