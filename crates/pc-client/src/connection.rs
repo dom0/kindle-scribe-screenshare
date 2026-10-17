@@ -1,0 +1,187 @@
+//! Runs the Kindle-side command (fake Kindle now, `ssh … kindle-daemon`
+//! later), reads the protocol from its stdout into the shared canvas and
+//! restarts it with backoff when it ends.
+
+use std::io::{BufReader, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use protocol::{Message, ProtocolError, VERSION, read_message, write_message};
+
+use crate::canvas::Canvas;
+
+#[derive(Clone, Debug)]
+pub enum Status {
+    Connecting,
+    Connected,
+    Disconnected { retry_at: Instant, reason: String },
+}
+
+/// State shared between the connection thread and the UI.
+pub struct Shared {
+    pub canvas: Canvas,
+    pub status: Status,
+}
+
+/// Delay before the next attempt, by number of failed attempts in a row.
+pub fn backoff(attempt: u32) -> Duration {
+    Duration::from_millis(match attempt {
+        0 => 500,
+        1 => 1000,
+        2 => 2000,
+        3 => 4000,
+        _ => 5000,
+    })
+}
+
+/// Background connection; dropping it stops the thread and kills the command.
+pub struct Connection {
+    stop: Arc<AtomicBool>,
+    pid: Arc<Mutex<Option<u32>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(pid) = *self.pid.lock().unwrap() {
+            kill_group(pid);
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+pub fn spawn(cmd: Vec<String>, shared: Arc<Mutex<Shared>>, notify: Box<dyn Fn() + Send>) -> Connection {
+    let stop = Arc::new(AtomicBool::new(false));
+    let pid = Arc::new(Mutex::new(None));
+    let thread = {
+        let (stop, pid) = (Arc::clone(&stop), Arc::clone(&pid));
+        std::thread::spawn(move || run(&cmd, &shared, &*notify, &stop, &pid))
+    };
+    Connection { stop, pid, thread: Some(thread) }
+}
+
+/// The command runs in its own process group so that everything it starts
+/// (a shell's children, ssh helpers) goes away with it.
+fn kill_group(pid: u32) {
+    // SAFETY: plain kill(2) on the process group we created for the child.
+    unsafe {
+        libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+    }
+}
+
+fn set_status(shared: &Mutex<Shared>, status: Status, notify: &dyn Fn()) {
+    shared.lock().unwrap().status = status;
+    notify();
+}
+
+fn run(cmd: &[String], shared: &Mutex<Shared>, notify: &dyn Fn(), stop: &AtomicBool, pid: &Mutex<Option<u32>>) {
+    let mut attempt = 0u32;
+    while !stop.load(Ordering::SeqCst) {
+        set_status(shared, Status::Connecting, notify);
+        let reason = session(cmd, shared, notify, stop, pid, &mut attempt);
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let retry_at = Instant::now() + backoff(attempt);
+        attempt = attempt.saturating_add(1);
+        set_status(shared, Status::Disconnected { retry_at, reason }, notify);
+        while Instant::now() < retry_at && !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// One run of the command, from start to exit. Returns why it ended.
+fn session(
+    cmd: &[String],
+    shared: &Mutex<Shared>,
+    notify: &dyn Fn(),
+    stop: &AtomicBool,
+    pid: &Mutex<Option<u32>>,
+    attempt: &mut u32,
+) -> String {
+    let Some((program, args)) = cmd.split_first() else {
+        return "nessun comando da avviare".into();
+    };
+    let spawned = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .process_group(0)
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(e) => return format!("impossibile avviare {program}: {e}"),
+    };
+    {
+        // Either Drop sees this pid, or we see its stop flag.
+        let mut guard = pid.lock().unwrap();
+        *guard = Some(child.id());
+        if stop.load(Ordering::SeqCst) {
+            kill_group(child.id());
+        }
+    }
+    let reason = read_loop(&mut child, shared, notify, attempt);
+    kill_group(child.id());
+    *pid.lock().unwrap() = None;
+    let _ = child.wait();
+    reason
+}
+
+fn read_loop(child: &mut Child, shared: &Mutex<Shared>, notify: &dyn Fn(), attempt: &mut u32) -> String {
+    let mut stdin = child.stdin.take();
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
+    match read_message(&mut stdout) {
+        Ok(Message::Hello { version }) if version == VERSION => {}
+        Ok(Message::Hello { version }) => {
+            return format!("versione protocollo incompatibile: il Kindle usa la {version}, il client la {VERSION}");
+        }
+        Ok(_) => return "versione protocollo incompatibile: primo messaggio inatteso".into(),
+        Err(e) => return describe(e),
+    }
+    *attempt = 0;
+    set_status(shared, Status::Connected, notify);
+    loop {
+        let msg = match read_message(&mut stdout) {
+            Ok(msg) => msg,
+            Err(e) => return describe(e),
+        };
+        let applied = shared.lock().unwrap().canvas.apply(&msg);
+        if let Err(e) = applied {
+            eprintln!("pc-client: messaggio scartato ({e:?}), chiedo un keyframe");
+            if let Some(input) = stdin.as_mut() {
+                let _ = write_message(input, &Message::RequestKeyframe).and_then(|()| input.flush());
+            }
+        }
+        if matches!(msg, Message::FrameEnd { .. }) {
+            notify();
+        }
+    }
+}
+
+fn describe(e: ProtocolError) -> String {
+    match e {
+        ProtocolError::Eof => "il Kindle ha chiuso la connessione".into(),
+        ProtocolError::Io(e) => format!("connessione interrotta: {e}"),
+        other => format!("dati non validi dal Kindle: {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_sequence() {
+        let ms: Vec<u128> = (0..=5).map(|a| backoff(a).as_millis()).collect();
+        assert_eq!(ms, [500, 1000, 2000, 4000, 5000, 5000]);
+    }
+}

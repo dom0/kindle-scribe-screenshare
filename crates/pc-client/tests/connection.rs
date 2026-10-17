@@ -1,0 +1,141 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use pc_client::canvas::Canvas;
+use pc_client::connection::{Shared, Status, spawn};
+use protocol::{Message, Rotation, Tile, write_message};
+
+fn fixture(name: &str, msgs: &[Message], trailing: &[u8]) -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let mut bytes = Vec::new();
+    for m in msgs {
+        write_message(&mut bytes, m).unwrap();
+    }
+    bytes.extend_from_slice(trailing);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+fn first_frame() -> Vec<Message> {
+    vec![
+        Message::Hello { version: 1 },
+        Message::Geometry { width: 128, height: 64, rotation: Rotation::R0 },
+        Message::Tile(Tile { x: 0, y: 0, w: 64, h: 64, pixels: vec![0; 64 * 64] }),
+        Message::FrameEnd { seq: 0 },
+    ]
+}
+
+fn sh(script: String) -> Vec<String> {
+    vec!["sh".into(), "-c".into(), script]
+}
+
+fn shared() -> Arc<Mutex<Shared>> {
+    Arc::new(Mutex::new(Shared { canvas: Canvas::new(), status: Status::Connecting }))
+}
+
+fn wait_for(shared: &Arc<Mutex<Shared>>, timeout: Duration, pred: impl Fn(&Shared) -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if pred(&shared.lock().unwrap()) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+fn disconnected(s: &Shared) -> bool {
+    matches!(s.status, Status::Disconnected { .. })
+}
+
+fn reason(s: &Arc<Mutex<Shared>>) -> String {
+    match &s.lock().unwrap().status {
+        Status::Disconnected { reason, .. } => reason.clone(),
+        other => panic!("not disconnected: {other:?}"),
+    }
+}
+
+#[test]
+fn connects_applies_and_reports_disconnect() {
+    let path = fixture("connects.bin", &first_frame(), &[]);
+    let state = shared();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let _conn = spawn(
+        sh(format!("cat '{}'", path.display())),
+        Arc::clone(&state),
+        Box::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    assert!(wait_for(&state, Duration::from_secs(3), |s| disconnected(s) && s.canvas.width == 128));
+    let s = state.lock().unwrap();
+    assert_eq!((s.canvas.width, s.canvas.height), (128, 64));
+    assert_eq!(s.canvas.pixels[0], 0);
+    assert_eq!(s.canvas.pixels[100], 255);
+    assert!(calls.load(Ordering::SeqCst) >= 1);
+}
+
+#[test]
+fn truncated_stream_keeps_last_frame() {
+    let mut cut = Vec::new();
+    let half = Message::Tile(Tile { x: 64, y: 0, w: 64, h: 64, pixels: (0..4096).map(|i| i as u8).collect() });
+    write_message(&mut cut, &half).unwrap();
+    cut.truncate(cut.len() / 2);
+    let path = fixture("truncated.bin", &first_frame(), &cut);
+    let state = shared();
+    let _conn = spawn(sh(format!("cat '{}'", path.display())), Arc::clone(&state), Box::new(|| {}));
+    assert!(wait_for(&state, Duration::from_secs(3), |s| disconnected(s) && s.canvas.width == 128));
+    let s = state.lock().unwrap();
+    assert_eq!(s.canvas.pixels[0], 0);
+    assert_eq!(s.canvas.pixels[64], 255);
+}
+
+#[test]
+fn missing_command_reports_disconnected() {
+    let state = shared();
+    let _conn = spawn(vec!["/nonexistent/kindle-daemon".into()], Arc::clone(&state), Box::new(|| {}));
+    assert!(wait_for(&state, Duration::from_secs(2), disconnected));
+    assert!(!reason(&state).is_empty());
+}
+
+#[test]
+fn wrong_version_is_rejected() {
+    let path = fixture("version.bin", &[Message::Hello { version: 99 }], &[]);
+    let state = shared();
+    let _conn = spawn(sh(format!("cat '{}'", path.display())), Arc::clone(&state), Box::new(|| {}));
+    assert!(wait_for(&state, Duration::from_secs(3), disconnected));
+    let why = reason(&state);
+    assert!(why.contains("versione"), "reason: {why}");
+}
+
+#[test]
+fn reconnects_after_disconnect() {
+    let path = fixture("reconnect.bin", &first_frame(), &[]);
+    let counter = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("reconnect-count.txt");
+    let _ = std::fs::remove_file(&counter);
+    let script = format!("echo x >> '{}'; cat '{}'", counter.display(), path.display());
+    let _conn = spawn(sh(script), shared(), Box::new(|| {}));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let runs = std::fs::read_to_string(&counter).map(|s| s.lines().count()).unwrap_or(0);
+        if runs >= 2 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "only {runs} run(s) within 3 s");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn drop_kills_child() {
+    let path = fixture("drop.bin", &first_frame(), &[]);
+    let state = shared();
+    let conn = spawn(sh(format!("cat '{}'; sleep 30", path.display())), Arc::clone(&state), Box::new(|| {}));
+    assert!(wait_for(&state, Duration::from_secs(3), |s| matches!(s.status, Status::Connected)));
+    let start = Instant::now();
+    drop(conn);
+    assert!(start.elapsed() < Duration::from_secs(1), "drop took {:?}", start.elapsed());
+}
