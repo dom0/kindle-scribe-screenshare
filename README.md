@@ -1,8 +1,11 @@
 # Kindle Scribe Screenshare
 
-> **Proof of concept.** Built and tested on a single device (Kindle Scribe,
-> 1st generation, firmware 5.19.3) with Void Linux and the COSMIC desktop
-> (Wayland). Expect rough edges. The user interface is in Italian.
+> **Disclaimer: personal proof of concept, developed entirely with AI.** The
+> code, tests and documentation were written by an AI coding assistant
+> (Claude Code), directed and tested by hand by the author. It is not a
+> maintained product. It was built and tested on a single device (Kindle
+> Scribe, 1st generation, firmware 5.19.3) with Void Linux and the COSMIC
+> desktop (Wayland). Expect rough edges. The user interface is in Italian.
 
 Mirror the screen of a Kindle Scribe to a window on a Linux PC, in real time.
 You write in the Kindle's own Notebook app, as usual, and the PC shows the
@@ -152,9 +155,22 @@ Layout of the code:
   the daemon between the copy and its execution as root. This is acceptable
   for a personal prototype. Use only on networks you trust.
 
-## Disclaimer
+## Trademarks
 
 This is an independent project, not affiliated with or endorsed by Amazon.
 Kindle and Kindle Scribe are trademarks of Amazon.com, Inc. or its
-affiliates. The software is provided as is, without warranty of any kind. Use
-it at your own risk.
+affiliates.
+
+## License
+
+Copyright (C) 2026 Domenico Martella
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the [GNU General Public License](LICENSE) for
+more details. Use it at your own risk.
