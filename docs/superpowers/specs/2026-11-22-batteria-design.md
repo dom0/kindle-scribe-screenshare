@@ -6,6 +6,8 @@
 
 Durante una call il Kindle è lontano dalla vista e la sessione consuma batteria: vedere la carica nel viewer evita che si spenga a metà lavagna. L'utente la vuole **accanto a «Connesso»** nella barra dei menu, e accetta che la barra (e quindi la percentuale) sia visibile ai partecipanti quando condivide la finestra.
 
+> **Aggiornamento (22/11, durante l'implementazione):** l'utente ha chiesto di non mostrare nulla sullo stato di ricarica e di usare sempre l'icona della batteria: il badge è un'icona disegnata + `80%`, rosso a ≤ 15 % (con o senza cavo). I font predefiniti di egui 0.37 non hanno emoji (⚡, 🔋 sarebbero quadratini), per questo l'icona è disegnata. Il protocollo porta ancora `charging`, ignorato dal viewer (utile all'HUD). Le righe sotto su ⚡ e «non in carica» sono superate.
+
 ## Obiettivi
 
 - Badge di stato `Connesso · 80%`, con un segno di ricarica quando il Kindle è collegato all'alimentazione.
