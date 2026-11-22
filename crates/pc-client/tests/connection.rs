@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use pc_client::canvas::Canvas;
 use pc_client::connection::{Shared, Status, Timeouts, spawn, spawn_with};
-use protocol::{Battery, Message, Rotation, Tile, write_message};
+use pc_client::hud::Hud;
+use protocol::{Battery, Message, Rotation, Stats, Tile, write_message};
 
 fn fixture(name: &str, msgs: &[Message], trailing: &[u8]) -> PathBuf {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -32,7 +33,7 @@ fn sh(script: String) -> Vec<String> {
 }
 
 fn shared() -> Arc<Mutex<Shared>> {
-    Arc::new(Mutex::new(Shared { canvas: Canvas::new(), status: Status::Connecting, last_error: None }))
+    Arc::new(Mutex::new(Shared { canvas: Canvas::new(), status: Status::Connecting, last_error: None, hud: Hud::default() }))
 }
 
 fn wait_for(shared: &Arc<Mutex<Shared>>, timeout: Duration, pred: impl Fn(&Shared) -> bool) -> bool {
@@ -255,6 +256,44 @@ fn client_pings_the_daemon_while_frames_arrive() {
         }
     }
     assert_eq!(pings, 1, "one FrameEnd → one ping");
+}
+
+/// What the client wrote to the daemon during one session that sends `msgs`.
+fn client_output(name: &str, msgs: &[Message], hud_visible: bool) -> Vec<Message> {
+    let path = fixture(&format!("{name}.bin"), msgs, &[]);
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-from-client.bin"));
+    let _ = std::fs::remove_file(&out);
+    let state = shared();
+    state.lock().unwrap().hud.visible = hud_visible;
+    let timeouts = Timeouts { hello: Duration::from_secs(2), stall: Duration::from_millis(300) };
+    let script = format!("cat '{}'; cat > '{}'", path.display(), out.display());
+    let conn = spawn_with(sh(script), Arc::clone(&state), Box::new(|| {}), timeouts);
+    assert!(wait_for(&state, Duration::from_secs(3), disconnected));
+    drop(conn);
+    let mut cursor = std::io::Cursor::new(std::fs::read(&out).unwrap());
+    std::iter::from_fn(|| protocol::read_message(&mut cursor).ok()).collect()
+}
+
+#[test]
+fn client_asks_for_stats_when_hud_visible() {
+    let wants = |msgs: &[Message]| msgs.iter().filter(|m| matches!(m, Message::WantStats(_))).cloned().collect::<Vec<_>>();
+    assert_eq!(wants(&client_output("hud-on", &first_frame(), true)), vec![Message::WantStats(true)]);
+    assert_eq!(wants(&client_output("hud-off", &first_frame(), false)), vec![]);
+}
+
+#[test]
+fn stats_reach_the_hud() {
+    let mut msgs = first_frame();
+    msgs.push(Message::Battery(Battery { percent: 80, charging: false }));
+    msgs.push(Message::Stats(Stats { cpu_total_permille: Some(120), ..Stats::default() }));
+    msgs.push(Message::FrameEnd { seq: 1 });
+    let path = fixture("stats.bin", &msgs, &[]);
+    let state = shared();
+    let _conn = spawn(sh(format!("cat '{}'", path.display())), Arc::clone(&state), Box::new(|| {}));
+    assert!(wait_for(&state, Duration::from_secs(3), |s| s.hud.kindle.is_some()));
+    let s = state.lock().unwrap();
+    assert_eq!(s.hud.kindle.and_then(|k| k.cpu_total_permille), Some(120));
+    assert_eq!(s.hud.session_start.map(|(p, _)| p), Some(80));
 }
 
 #[test]

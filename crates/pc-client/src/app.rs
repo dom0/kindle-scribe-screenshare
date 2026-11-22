@@ -15,6 +15,7 @@ use eframe::egui::{
 use crate::canvas::{Canvas, DirtyRect, Pointer};
 use crate::config;
 use crate::connection::{self, Connection, Shared, Status};
+use crate::hud::Hud;
 use crate::layout::{Crop, place, source_to_window};
 use crate::menu::{battery_badge, paint_battery, status_badge};
 use crate::settings::{FormAction, SettingsForm, SettingsWindow, settings_viewport_id, show_settings};
@@ -170,7 +171,7 @@ pub struct ViewerApp {
 
 impl ViewerApp {
     pub fn new(ctx: &egui::Context, setup: AppSetup) -> ViewerApp {
-        let shared = Shared { canvas: Canvas::new(), status: Status::Connecting, last_error: None };
+        let shared = Shared { canvas: Canvas::new(), status: Status::Connecting, last_error: None, hud: Hud::default() };
         let mut app = ViewerApp {
             shared: Arc::new(Mutex::new(shared)),
             texture: None,
