@@ -37,6 +37,12 @@ pub fn visible_pointer(pointer: Option<Pointer>, status: &Status, now: Instant) 
     (now.saturating_duration_since(p.at) <= POINTER_TTL).then_some((p.x, p.y))
 }
 
+/// Shows or hides the HUD (F12 and Vista → HUD diagnostico).
+pub fn toggle_hud(shared: &Mutex<Shared>) {
+    let hud = &mut shared.lock().unwrap().hud;
+    hud.visible = !hud.visible;
+}
+
 /// Top left of the status overlay: below the HUD when it is shown, so the
 /// last values stay readable while disconnected.
 pub fn overlay_origin(area: egui::Rect, hud: Option<egui::Rect>) -> egui::Pos2 {
@@ -303,6 +309,11 @@ impl ViewerApp {
                             ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(true));
                             ui.close();
                         }
+                        let mut hud = self.shared.lock().unwrap().hud.visible;
+                        if ui.checkbox(&mut hud, "HUD diagnostico (F12)").clicked() {
+                            toggle_hud(&self.shared);
+                            ui.close();
+                        }
                     });
                     ui.menu_button("Aiuto", |ui| {
                         if ui.button("Informazioni").clicked() {
@@ -427,8 +438,7 @@ impl eframe::App for ViewerApp {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
         if ctx.input(|i| i.key_pressed(Key::F12)) {
-            let hud = &mut self.shared.lock().unwrap().hud;
-            hud.visible = !hud.visible;
+            toggle_hud(&self.shared);
         }
         let (upload, size, rotation, status, pointer, battery) = self.take_upload();
         match upload {
@@ -484,6 +494,20 @@ mod tests {
     use super::*;
     use crate::canvas::Pointer;
     use protocol::{Message, Rotation, Tile};
+
+    #[test]
+    fn toggle_hud_flips_visibility() {
+        let shared = Mutex::new(Shared {
+            canvas: Canvas::new(),
+            status: Status::Connecting,
+            last_error: None,
+            hud: Hud::default(),
+        });
+        toggle_hud(&shared);
+        assert!(shared.lock().unwrap().hud.visible);
+        toggle_hud(&shared);
+        assert!(!shared.lock().unwrap().hud.visible);
+    }
 
     #[test]
     fn overlay_goes_below_the_hud() {

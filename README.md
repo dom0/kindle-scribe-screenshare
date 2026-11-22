@@ -125,7 +125,8 @@ it.
 Menus:
 - **Kindle:** Connetti / Disconnetti (connect / disconnect), Impostazioni…
   (settings);
-- **Vista:** Schermo intero (fullscreen);
+- **Vista:** Schermo intero (fullscreen), HUD diagnostico (diagnostic HUD,
+  also F12);
 - **Aiuto:** Informazioni (about).
 
 On COSMIC, after the first install the icon may only appear after a new login
