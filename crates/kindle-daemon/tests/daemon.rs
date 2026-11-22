@@ -118,6 +118,8 @@ fn commands(closed: bool) -> Commands {
         keyframe: Arc::new(AtomicBool::new(false)),
         closed: Arc::new(AtomicBool::new(closed)),
         last_seen: Arc::new(Mutex::new(Instant::now())),
+        want_stats: Arc::new(AtomicBool::new(false)),
+        last_ping: Arc::new(Mutex::new(None)),
     }
 }
 

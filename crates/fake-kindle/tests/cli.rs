@@ -78,6 +78,25 @@ fn reports_battery() {
 }
 
 #[test]
+fn answers_stats_request() {
+    let mut child = Command::new(BIN).args(["--fps", "1000"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    protocol::write_message(&mut stdin, &Message::WantStats(true)).unwrap();
+    std::io::Write::flush(&mut stdin).unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let stats = loop {
+        assert!(Instant::now() < deadline, "no Stats within 3 s");
+        if let Message::Stats(stats) = read_message(&mut stdout).unwrap() {
+            break stats;
+        }
+    };
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(stats.cpu_daemon_permille.is_some(), "{stats:?}");
+}
+
+#[test]
 fn rotate_scenario_sends_new_geometry() {
     let (msgs, status) = run_to_end(&["--scenario", "rotate", "--max-frames", "150", "--fps", "1000"]);
     assert!(status.success());

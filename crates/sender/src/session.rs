@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use protocol::{Battery, Message, PenPhase, Rotation, VERSION, read_message, write_message};
+use protocol::{Battery, Message, PenPhase, PingEcho, Rotation, Stats, VERSION, read_message, write_message};
 
 use crate::{Frame, Region, TileDiffer};
 
@@ -20,6 +20,10 @@ pub trait FrameSource {
     fn battery(&self) -> Option<Battery> {
         None
     }
+    /// Statistics for the client's HUD, if the source has any.
+    fn stats(&self) -> Option<Stats> {
+        None
+    }
 }
 
 /// One client connection: what has been sent so far and what changed since.
@@ -33,6 +37,8 @@ pub struct Session {
     /// Battery to write with the next send, and the last one queued.
     battery_pending: Option<Battery>,
     battery_last: Option<Battery>,
+    stats: Option<Stats>,
+    last_sent_tiles: usize,
     seq: u32,
 }
 
@@ -47,6 +53,8 @@ impl Session {
             pen: None,
             battery_pending: None,
             battery_last: None,
+            stats: None,
+            last_sent_tiles: 0,
             seq: 0,
         }
     }
@@ -68,6 +76,16 @@ impl Session {
             self.battery_pending = Some(battery);
             self.battery_last = Some(battery);
         }
+    }
+
+    /// Reports `stats` with the next send (once; a newer value replaces it).
+    pub fn set_stats(&mut self, stats: Stats) {
+        self.stats = Some(stats);
+    }
+
+    /// How many tiles the last send carried.
+    pub fn last_sent_tiles(&self) -> usize {
+        self.last_sent_tiles
     }
 
     /// True until the first send and after `request_keyframe`, until a full
@@ -121,6 +139,7 @@ impl Session {
             Region::Rect(rect) => differ.diff_region(frame, rect),
             Region::Nothing => Vec::new(),
         };
+        self.last_sent_tiles = tiles.len();
         for tile in tiles {
             write_message(out, &Message::Tile(tile))?;
         }
@@ -129,6 +148,9 @@ impl Session {
         }
         if let Some(battery) = self.battery_pending.take() {
             write_message(out, &Message::Battery(battery))?;
+        }
+        if let Some(stats) = self.stats.take() {
+            write_message(out, &Message::Stats(stats))?;
         }
         write_message(out, &Message::FrameEnd { seq: self.seq })?;
         self.seq = self.seq.wrapping_add(1);
@@ -144,6 +166,17 @@ pub struct Commands {
     pub closed: Arc<AtomicBool>,
     /// When the client last sent anything (Ping, RequestKeyframe…).
     pub last_seen: Arc<Mutex<Instant>>,
+    /// The client's HUD is on: send `Stats`.
+    pub want_stats: Arc<AtomicBool>,
+    /// The last `Ping` and when it arrived, until echoed.
+    pub last_ping: Arc<Mutex<Option<(u32, Instant)>>>,
+}
+
+/// The echo of the last ping, if one arrived since the last call.
+pub fn take_ping_echo(commands: &Commands, now: Instant) -> Option<PingEcho> {
+    let (seq, at) = commands.last_ping.lock().unwrap().take()?;
+    let hold_us = u32::try_from(now.saturating_duration_since(at).as_micros()).unwrap_or(u32::MAX);
+    Some(PingEcho { seq, hold_us })
 }
 
 /// Reads client commands on a background thread until EOF or an error.
@@ -152,14 +185,21 @@ pub fn spawn_command_reader<R: Read + Send + 'static>(mut input: R) -> Commands 
         keyframe: Arc::new(AtomicBool::new(false)),
         closed: Arc::new(AtomicBool::new(false)),
         last_seen: Arc::new(Mutex::new(Instant::now())),
+        want_stats: Arc::new(AtomicBool::new(false)),
+        last_ping: Arc::new(Mutex::new(None)),
     };
     let (keyframe, closed) = (Arc::clone(&commands.keyframe), Arc::clone(&commands.closed));
     let last_seen = Arc::clone(&commands.last_seen);
+    let (want_stats, last_ping) = (Arc::clone(&commands.want_stats), Arc::clone(&commands.last_ping));
     std::thread::spawn(move || {
         while let Ok(msg) = read_message(&mut input) {
-            *last_seen.lock().unwrap() = Instant::now();
-            if msg == Message::RequestKeyframe {
-                keyframe.store(true, Ordering::SeqCst);
+            let now = Instant::now();
+            *last_seen.lock().unwrap() = now;
+            match msg {
+                Message::RequestKeyframe => keyframe.store(true, Ordering::SeqCst),
+                Message::WantStats(on) => want_stats.store(on, Ordering::SeqCst),
+                Message::Ping { seq } => *last_ping.lock().unwrap() = Some((seq, now)),
+                _ => {}
             }
         }
         closed.store(true, Ordering::SeqCst);
@@ -189,6 +229,8 @@ pub struct RunConfig {
     pub fps: u32,
     /// Stop after this many ticks (tests, fake Kindle); `None` runs forever.
     pub max_frames: Option<u64>,
+    /// Least time between two `Stats` while the client wants them.
+    pub stats_interval: Duration,
 }
 
 /// Runs a session at `cfg.fps` until `max_frames`, until the input closes, or
@@ -205,12 +247,21 @@ pub fn run<W: Write, R: Read + Send + 'static>(
     let period = Duration::from_secs_f64(1.0 / f64::from(cfg.fps.max(1)));
     let mut next = Instant::now();
     let mut frames = 0u64;
+    let mut last_stats: Option<Instant> = None;
     while cfg.max_frames.is_none_or(|max| frames < max) {
         if commands.closed.load(Ordering::SeqCst) {
             return Ok(());
         }
         if commands.keyframe.swap(false, Ordering::SeqCst) {
             session.request_keyframe();
+        }
+        let now = Instant::now();
+        if commands.want_stats.load(Ordering::SeqCst)
+            && last_stats.is_none_or(|t| now.saturating_duration_since(t) >= cfg.stats_interval)
+            && let Some(stats) = source.stats()
+        {
+            last_stats = Some(now);
+            session.set_stats(Stats { ping_echo: take_ping_echo(&commands, now), ..stats });
         }
         if let Some((x, y, phase)) = source.pointer() {
             session.set_pen(x, y, phase);
@@ -235,7 +286,7 @@ pub fn run<W: Write, R: Read + Send + 'static>(
 mod tests {
     use super::*;
     use crate::Region;
-    use protocol::{Battery, PenPhase, Tile};
+    use protocol::{Battery, PenPhase, PingEcho, Stats, Tile};
     use std::io::{self, Cursor, Write};
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
@@ -245,11 +296,18 @@ mod tests {
         rotation: Rotation,
         pointer: Option<(u16, u16, PenPhase)>,
         battery: Option<Battery>,
+        stats: Option<Stats>,
     }
 
     impl StaticSource {
         fn new() -> Self {
-            StaticSource { frame: Frame::new(128, 64, 130, 255), rotation: Rotation::R0, pointer: None, battery: None }
+            StaticSource {
+                frame: Frame::new(128, 64, 130, 255),
+                rotation: Rotation::R0,
+                pointer: None,
+                battery: None,
+                stats: None,
+            }
         }
     }
 
@@ -265,6 +323,9 @@ mod tests {
         }
         fn battery(&self) -> Option<Battery> {
             self.battery
+        }
+        fn stats(&self) -> Option<Stats> {
+            self.stats
         }
     }
 
@@ -412,7 +473,7 @@ mod tests {
         let mut source = StaticSource::new();
         source.battery = Some(Battery { percent: 80, charging: true });
         let mut out = Vec::new();
-        let cfg = RunConfig { tile: 64, fps: 1000, max_frames: Some(3) };
+        let cfg = RunConfig { tile: 64, fps: 1000, max_frames: Some(3), stats_interval: Duration::from_secs(1) };
         run(&mut source, &mut out, OpenInput, &cfg).unwrap();
         assert_eq!(batteries(&decode_all(&out)), vec![Battery { percent: 80, charging: true }]);
     }
@@ -422,10 +483,88 @@ mod tests {
         let mut source = StaticSource::new();
         source.pointer = Some((7, 8, PenPhase::Touching));
         let mut out = Vec::new();
-        let cfg = RunConfig { tile: 64, fps: 1000, max_frames: Some(2) };
+        let cfg = RunConfig { tile: 64, fps: 1000, max_frames: Some(2), stats_interval: Duration::from_secs(1) };
         run(&mut source, &mut out, OpenInput, &cfg).unwrap();
         let pens = decode_all(&out).into_iter().filter(|m| matches!(m, Message::Pen { .. })).count();
         assert_eq!(pens, 2);
+    }
+
+    #[test]
+    fn command_reader_records_want_stats_and_ping() {
+        let mut input = Vec::new();
+        write_message(&mut input, &Message::WantStats(true)).unwrap();
+        write_message(&mut input, &Message::Ping { seq: 7 }).unwrap();
+        let (reader, mut writer) = io::pipe().unwrap();
+        writer.write_all(&input).unwrap();
+        let commands = spawn_command_reader(reader);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while commands.last_ping.lock().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "ping not recorded within 1 s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(commands.want_stats.load(Ordering::SeqCst));
+        assert_eq!(commands.last_ping.lock().unwrap().map(|(seq, _)| seq), Some(7));
+        drop(writer);
+    }
+
+    #[test]
+    fn take_ping_echo_reports_hold_and_consumes() {
+        let commands = spawn_command_reader(OpenInput);
+        let t0 = Instant::now();
+        *commands.last_ping.lock().unwrap() = Some((5, t0));
+        let echo = take_ping_echo(&commands, t0 + Duration::from_millis(10));
+        assert_eq!(echo, Some(PingEcho { seq: 5, hold_us: 10_000 }));
+        assert_eq!(take_ping_echo(&commands, t0 + Duration::from_millis(20)), None);
+    }
+
+    #[test]
+    fn stats_are_sent_once_before_frame_end() {
+        let (mut session, mut source) = (Session::new(64), StaticSource::new());
+        let stats = Stats { cpu_total_permille: Some(120), ..Stats::default() };
+        session.set_stats(stats);
+        let msgs = tick(&mut session, &mut source);
+        let n = msgs.len();
+        assert_eq!(msgs[n - 2], Message::Stats(stats));
+        assert_eq!(msgs[n - 1], Message::FrameEnd { seq: 0 });
+        assert!(!tick(&mut session, &mut source).iter().any(|m| matches!(m, Message::Stats(_))), "stats sent twice");
+    }
+
+    #[test]
+    fn last_sent_tiles_counts_the_last_send() {
+        let (mut session, mut source) = (Session::new(64), StaticSource::new());
+        tick(&mut session, &mut source);
+        assert_eq!(session.last_sent_tiles(), 2);
+        tick(&mut session, &mut source);
+        assert_eq!(session.last_sent_tiles(), 0);
+    }
+
+    fn stats_of(msgs: &[Message]) -> Vec<Stats> {
+        msgs.iter()
+            .filter_map(|m| match m {
+                Message::Stats(s) => Some(*s),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn run_sends_stats_only_when_wanted() {
+        let mut source = StaticSource::new();
+        source.stats = Some(Stats { cpu_total_permille: Some(120), ..Stats::default() });
+        let cfg = RunConfig { tile: 64, fps: 1000, max_frames: Some(200), stats_interval: Duration::ZERO };
+        let mut out = Vec::new();
+        run(&mut source, &mut out, OpenInput, &cfg).unwrap();
+        assert!(stats_of(&decode_all(&out)).is_empty(), "stats sent without WantStats");
+
+        let (reader, mut writer) = io::pipe().unwrap();
+        write_message(&mut writer, &Message::WantStats(true)).unwrap();
+        write_message(&mut writer, &Message::Ping { seq: 3 }).unwrap();
+        let mut out = Vec::new();
+        run(&mut source, &mut out, reader, &cfg).unwrap();
+        let stats = stats_of(&decode_all(&out));
+        assert!(!stats.is_empty(), "no stats after WantStats");
+        assert!(stats.iter().any(|s| s.ping_echo.is_some_and(|e| e.seq == 3)), "no echo of ping 3");
+        drop(writer);
     }
 
     #[test]
@@ -488,7 +627,7 @@ mod tests {
     fn run_stops_when_input_closes() {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let cfg = RunConfig { tile: 64, fps: 1000, max_frames: None };
+            let cfg = RunConfig { tile: 64, fps: 1000, max_frames: None, stats_interval: Duration::from_secs(1) };
             tx.send(run(&mut StaticSource::new(), io::sink(), io::empty(), &cfg).map_err(|e| e.kind())).unwrap();
         });
         let result = rx.recv_timeout(Duration::from_secs(2)).expect("run still going 2 s after input closed");
@@ -498,7 +637,7 @@ mod tests {
     #[test]
     fn run_stops_after_max_frames() {
         let mut out = Vec::new();
-        let cfg = RunConfig { tile: 64, fps: 1000, max_frames: Some(3) };
+        let cfg = RunConfig { tile: 64, fps: 1000, max_frames: Some(3), stats_interval: Duration::from_secs(1) };
         run(&mut StaticSource::new(), &mut out, OpenInput, &cfg).unwrap();
         let ends = decode_all(&out).iter().filter(|m| matches!(m, Message::FrameEnd { .. })).count();
         assert_eq!(ends, 3);
@@ -517,7 +656,7 @@ mod tests {
 
     #[test]
     fn run_returns_error_on_broken_writer() {
-        let cfg = RunConfig { tile: 64, fps: 1000, max_frames: None };
+        let cfg = RunConfig { tile: 64, fps: 1000, max_frames: None, stats_interval: Duration::from_secs(1) };
         let err = run(&mut StaticSource::new(), BrokenWriter, OpenInput, &cfg).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
