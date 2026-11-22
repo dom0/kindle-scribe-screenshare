@@ -36,6 +36,10 @@ pub trait PenInput {
     }
 }
 
+/// A pen-down whose ink no scan found in this time inked nothing (eraser on
+/// blank paper, a tap on a button): it must not time later, unrelated ink.
+const INK_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// Rows skipped between two sampled rows when probing for a page change
 /// (~3 ms per probe on the Kindle, T8).
 const PROBE_ROW_STEP: usize = 16;
@@ -61,7 +65,7 @@ pub struct DaemonConfig {
 struct LoopTimes {
     copy_window_us: Option<u32>,
     copy_full_us: Option<u32>,
-    /// First pen movement on the screen whose ink no scan has found yet.
+    /// When the pen last touched down, until a scan finds ink.
     ink_since: Option<Instant>,
     ink_total: Duration,
     ink_count: u32,
@@ -102,6 +106,7 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
     let mut stats_wanted = false;
     let mut last_stats: Option<Instant> = None;
     let mut times = LoopTimes::default();
+    let mut was_touching = false;
     let mut frames = 0u64;
     while cfg.max_frames.is_none_or(|max| frames < max) {
         if commands.closed.load(Ordering::SeqCst) {
@@ -115,6 +120,13 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
             pen.wait(next_tick - now)?;
         }
         pen.drain(&mut tracker)?;
+        // Pen down, timed as the events arrive (not at the next tick):
+        // the start of the pen-to-ink delay.
+        let touching = tracker.state().touching;
+        if touching && !was_touching {
+            times.ink_since = Some(Instant::now());
+        }
+        was_touching = touching;
         if pen.take_touch()? {
             // A finger: probe for a page change instead of waiting up to a
             // second for the next full scan.
@@ -163,18 +175,17 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
                 session.set_battery(battery);
             }
         }
-        // Ink delay: from the first pen movement on the screen to the
-        // first send that carries tiles.
-        if pen_rect.is_some() && tracker.state().touching && times.ink_since.is_none() {
-            times.ink_since = Some(now);
+        if times.ink_since.is_some_and(|t| now.saturating_duration_since(t) > INK_TIMEOUT) {
+            times.ink_since = None;
         }
-        // Nothing is read or measured for the HUD until the client asks.
+        // No file is read for the HUD until the client asks; the loop's own
+        // timings are a few clock reads.
         let wanted = commands.want_stats.load(Ordering::SeqCst);
         if wanted && !stats_wanted {
             // Fresh CPU deltas and ink averages, not ones spanning the
             // time the HUD was off.
             sys = SysStats::new(cfg.proc_root.clone(), cfg.sys_root.clone(), cfg.battery.clone());
-            times = LoopTimes { ink_since: times.ink_since, ..LoopTimes::default() };
+            times = LoopTimes::default();
             last_stats = None;
         }
         stats_wanted = wanted;

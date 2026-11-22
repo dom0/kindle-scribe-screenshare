@@ -173,6 +173,87 @@ fn stats_when_wanted_with_echo_and_copy_times() {
     assert!(stats.iter().any(|s| s.copy_full_us.is_some()), "{stats:?}");
 }
 
+/// Blackens 8×8 screen pixels at (x, y) of the portrait framebuffer.
+fn ink_at(buf: &Arc<Mutex<Vec<u8>>>, x: usize, y: usize) -> Action {
+    let buf = Arc::clone(buf);
+    Box::new(move || {
+        let mut b = buf.lock().unwrap();
+        for row in y..y + 8 {
+            b[row * 1872 + x..row * 1872 + x + 8].fill(0);
+        }
+    })
+}
+
+fn pen_to(x: i32, y: i32) -> Vec<InputEvent> {
+    vec![
+        InputEvent { kind: 3, code: 0, value: x },
+        InputEvent { kind: 3, code: 1, value: y },
+        InputEvent { kind: 0, code: 0, value: 0 },
+    ]
+}
+
+/// A FakePen whose drains are a tick apart even when scripted, like a hand
+/// moving: FakePen alone delivers scripted drains back to back.
+struct Paced(FakePen);
+
+impl PenInput for Paced {
+    fn wait(&mut self, timeout: Duration) -> io::Result<()> {
+        std::thread::sleep(timeout);
+        Ok(())
+    }
+
+    fn drain(&mut self, tracker: &mut PenTracker) -> io::Result<()> {
+        self.0.drain(tracker)
+    }
+
+    fn take_touch(&mut self) -> io::Result<bool> {
+        self.0.take_touch()
+    }
+}
+
+fn ink_values(msgs: &[Message]) -> Vec<u16> {
+    stats_of(msgs).iter().filter_map(|s| s.ink_latency_ms).collect()
+}
+
+#[test]
+fn ink_latency_counts_from_pen_down() {
+    // A stroke moving 10 px a tick; the Kindle inks each point 3 ticks late.
+    let buf = white_buffer();
+    let mut down = vec![InputEvent { kind: 1, code: 330, value: 1 }];
+    down.extend(pen_near_at(4200, 5040));
+    let mut script: Vec<(usize, Vec<InputEvent>, Option<Action>)> = vec![(2, down, None)];
+    for m in 0..10 {
+        let drain = 2 + m;
+        if m > 0 {
+            script.push((drain, pen_to(4200 + 84 * m as i32, 5040), None));
+        }
+        script.push((drain + 3, Vec::new(), Some(ink_at(&buf, 500 + 10 * m, 600))));
+    }
+    let mut pen = Paced(FakePen { drains: 0, touches: Vec::new(), script });
+    let mut out = Vec::new();
+    let cfg = DaemonConfig { stats_interval: Duration::ZERO, ..config(SchedulerConfig::default(), 16) };
+    run_daemon(&mut FakeScreen::new(buf), &mut pen, &mut out, &hud_commands(1), &cfg).unwrap();
+    let values = ink_values(&decode(&out));
+    assert!(!values.is_empty(), "no ink delay reported");
+    assert!(values.iter().all(|&ms| ms >= 60), "ink 3 ticks (~100 ms) after pen down, got {values:?}");
+}
+
+#[test]
+fn ink_timer_expires_without_ink() {
+    // A touch that inks nothing; unrelated ink appears ~1.5 s later.
+    let buf = white_buffer();
+    let mut down = vec![InputEvent { kind: 1, code: 330, value: 1 }];
+    down.extend(pen_near_at(4200, 5040));
+    let up = vec![InputEvent { kind: 1, code: 330, value: 0 }, InputEvent { kind: 0, code: 0, value: 0 }];
+    let script = vec![(2, down, None), (4, up, None), (46, pen_to(4284, 5040), Some(ink_at(&buf, 520, 600)))];
+    let mut pen = Paced(FakePen { drains: 0, touches: Vec::new(), script });
+    let mut out = Vec::new();
+    let cfg = DaemonConfig { stats_interval: Duration::ZERO, ..config(SchedulerConfig::default(), 52) };
+    run_daemon(&mut FakeScreen::new(buf), &mut pen, &mut out, &hud_commands(1), &cfg).unwrap();
+    let values = ink_values(&decode(&out));
+    assert!(values.iter().all(|&ms| ms < 1000), "a stale touch timed unrelated ink: {values:?}");
+}
+
 #[test]
 fn ink_latency_measured_for_a_stroke() {
     let buf = white_buffer();
