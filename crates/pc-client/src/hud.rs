@@ -220,8 +220,8 @@ fn label_color(label: &str) -> Color32 {
 }
 
 /// The HUD box in the top left corner of `area`, with the kB/s graph
-/// below the rows; `dim` greys everything (not connected).
-pub fn draw_hud(painter: &Painter, area: Rect, lines: &[HudLine], history: &VecDeque<f32>, dim: bool) {
+/// below the rows; `dim` greys everything (not connected). Returns the box.
+pub fn draw_hud(painter: &Painter, area: Rect, lines: &[HudLine], history: &VecDeque<f32>, dim: bool) -> Rect {
     const PAD: f32 = 8.0;
     const GRAPH_HEIGHT: f32 = 24.0;
     let font = FontId::monospace(12.0);
@@ -233,7 +233,8 @@ pub fn draw_hud(painter: &Painter, area: Rect, lines: &[HudLine], history: &VecD
     let row_height = rows.first().map_or(14.0, |(l, _)| l.size().y);
     let size = vec2(label_width + text_width, row_height * rows.len() as f32 + 6.0 + GRAPH_HEIGHT);
     let origin = area.left_top() + vec2(PAD, PAD);
-    painter.rect_filled(Rect::from_min_size(origin, size).expand(PAD), 4.0, HUD_BACKGROUND);
+    let frame = Rect::from_min_size(origin, size).expand(PAD);
+    painter.rect_filled(frame, 4.0, HUD_BACKGROUND);
     let mut y = origin.y;
     for (label, text) in rows {
         painter.galley(pos2(origin.x, y), label, HUD_TEXT);
@@ -252,6 +253,7 @@ pub fn draw_hud(painter: &Painter, area: Rect, lines: &[HudLine], history: &VecD
         let rect = Rect::from_min_max(Pos2::new(x, top), pos2(x + (bar - 1.0).max(1.0), graph.bottom()));
         painter.rect_filled(rect, 0.0, if dim { HUD_DIM } else { HUD_GRAPH });
     }
+    frame
 }
 
 /// Numbers the pings and remembers when the last few left.
