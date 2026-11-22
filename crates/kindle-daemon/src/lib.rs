@@ -7,3 +7,4 @@ pub mod scheduler;
 pub mod daemon;
 pub mod device;
 pub mod battery;
+pub mod sysstats;

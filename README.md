@@ -31,6 +31,13 @@ any other, which turns the Kindle into a whiteboard.
   canvas-only fullscreen mode. Next to the connection status it shows the
   Kindle's battery charge (red at 15% or less), which the daemon reads from
   sysfs every 30 seconds.
+- **F12** shows a diagnostic HUD in the style of MangoHud: the Kindle's CPU
+  load (total and the daemon's), CPU temperature and free memory; battery
+  current, voltage, time left and the drain since the app started; WiFi
+  signal; round-trip time, updates and kB per second (with a one-minute
+  graph); tiles per update, compression, framebuffer copy time; and the
+  delay from pen to ink on the Kindle. The daemon collects these only while
+  the HUD is on.
 
 ## What you need on the Kindle
 
@@ -107,6 +114,8 @@ Installed files:
    first connection).
 3. Write on the Kindle. To share it in a call, share the **Kindle Scribe**
    window. **F11** shows only the page, fullscreen; **Esc** leaves fullscreen.
+   **F12** toggles the diagnostic HUD. It is off at every start; while it is
+   on, the other people in the call see it too.
 
 The right end of the menu bar shows the connection status and, while
 connected, the Kindle's battery charge. The menu bar is part of the window
@@ -116,7 +125,8 @@ it.
 Menus:
 - **Kindle:** Connetti / Disconnetti (connect / disconnect), Impostazioni…
   (settings);
-- **Vista:** Schermo intero (fullscreen);
+- **Vista:** Schermo intero (fullscreen), HUD diagnostico (diagnostic HUD,
+  also F12);
 - **Aiuto:** Informazioni (about).
 
 On COSMIC, after the first install the icon may only appear after a new login
@@ -143,7 +153,7 @@ kindle-screenshare --crop X,Y,W,H     # show only part of the screen, in Kindle 
 developed without a device.
 
 Layout of the code:
-- `crates/protocol`: wire format (geometry, tiles, pen, keepalive, battery);
+- `crates/protocol`: wire format (geometry, tiles, pen, keepalive, battery, statistics);
 - `crates/sender`: framebuffer copy and tile diffing;
 - `crates/kindle-daemon`: the Kindle side;
 - `crates/pc-client`: the viewer;

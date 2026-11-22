@@ -2,7 +2,7 @@
 //! later), reads the protocol from its stdout into the shared canvas and
 //! restarts it with backoff when it ends.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use protocol::{Message, ProtocolError, VERSION, read_message, write_message};
 
 use crate::canvas::Canvas;
+use crate::hud::{Hud, LinkMeter, PingClock};
 use crate::sshdiag::explain;
 
 #[derive(Clone, Debug)]
@@ -28,6 +29,21 @@ pub struct Shared {
     pub status: Status,
     /// Last non-empty line the command wrote on stderr (shown in Settings).
     pub last_error: Option<String>,
+    pub hud: Hud,
+}
+
+/// Counts the bytes read through it: the size of each message on the wire.
+struct Counting<R> {
+    inner: R,
+    count: u64,
+}
+
+impl<R: Read> Read for Counting<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.count += n as u64;
+        Ok(n)
+    }
 }
 
 /// How often the client tells the daemon it is still there (on FrameEnd).
@@ -247,7 +263,7 @@ fn read_loop(
     activity: &Activity,
 ) -> End {
     let mut stdin = child.stdin.take();
-    let mut stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
+    let mut stdout = Counting { inner: BufReader::new(child.stdout.take().expect("stdout is piped")), count: 0 };
     let mismatch = |reason: String| End { reason, hello: false, eof: false };
     match read_message(&mut stdout) {
         Ok(Message::Hello { version }) if version == VERSION => {}
@@ -267,17 +283,47 @@ fn read_loop(
         let mut shared = shared.lock().unwrap();
         shared.last_error = None;
         shared.canvas.battery = None;
+        shared.hud.new_session();
     }
     set_status(shared, Status::Connected, notify);
     let mut last_keyframe_request: Option<Instant> = None;
     let mut last_ping: Option<Instant> = None;
+    let mut meter = LinkMeter::new(Instant::now());
+    let mut clock = PingClock::default();
+    // The daemon starts without stats: ask once the HUD is on, again in
+    // every new session.
+    let mut stats_asked = false;
     loop {
+        let before = stdout.count;
         let msg = match read_message(&mut stdout) {
             Ok(msg) => msg,
             Err(e) => return End::from_error(e, true),
         };
+        let now = Instant::now();
         activity.touch();
-        let applied = shared.lock().unwrap().canvas.apply(&msg);
+        meter.message(&msg, (stdout.count - before) as usize);
+        let rates = if matches!(msg, Message::FrameEnd { .. }) { meter.roll(now) } else { None };
+        let (applied, hud_visible) = {
+            let mut shared = shared.lock().unwrap();
+            let applied = shared.canvas.apply(&msg);
+            let hud = &mut shared.hud;
+            match &msg {
+                Message::Stats(stats) => {
+                    hud.kindle = Some(*stats);
+                    if let Some(rtt) = stats.ping_echo.and_then(|echo| clock.rtt(echo, now)) {
+                        hud.rtt = Some(rtt);
+                    }
+                }
+                Message::Battery(battery) if hud.session_start.is_none() => {
+                    hud.session_start = Some((battery.percent, now));
+                }
+                _ => {}
+            }
+            if let Some(rates) = rates {
+                hud.push_rates(rates);
+            }
+            (applied, hud.visible)
+        };
         if let Err(e) = applied {
             // At most one request (and one log line) per second.
             if last_keyframe_request.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
@@ -294,9 +340,15 @@ fn read_loop(
             *attempt = 0;
             // Keepalive: the daemon quits after a few seconds without news.
             if last_ping.is_none_or(|t| t.elapsed() >= PING_INTERVAL) {
-                last_ping = Some(Instant::now());
+                last_ping = Some(now);
                 if let Some(input) = stdin.as_mut() {
-                    let _ = write_message(input, &Message::Ping).and_then(|()| input.flush());
+                    let _ = write_message(input, &Message::Ping { seq: clock.next(now) }).and_then(|()| input.flush());
+                }
+            }
+            if hud_visible != stats_asked {
+                stats_asked = hud_visible;
+                if let Some(input) = stdin.as_mut() {
+                    let _ = write_message(input, &Message::WantStats(hud_visible)).and_then(|()| input.flush());
                 }
             }
             notify();

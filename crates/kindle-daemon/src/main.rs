@@ -17,6 +17,8 @@ use kindle_daemon::scheduler::SchedulerConfig;
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The charge moves slowly: a file read every 30 s is enough.
 const BATTERY_INTERVAL: Duration = Duration::from_secs(30);
+/// The HUD's refresh, while the client asks for it.
+const STATS_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Parser)]
 #[command(about = "Kindle Scribe screen sender: speaks the viewer protocol on stdout")]
@@ -77,6 +79,9 @@ fn run(args: Args) -> io::Result<()> {
         max_frames: args.max_frames,
         battery,
         battery_interval: BATTERY_INTERVAL,
+        proc_root: PathBuf::from("/proc"),
+        sys_root: PathBuf::from("/sys"),
+        stats_interval: STATS_INTERVAL,
     };
     run_daemon(&mut screen, &mut pen, out, &commands, &cfg)
 }

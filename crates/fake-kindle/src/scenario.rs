@@ -1,7 +1,7 @@
 //! Simulated Kindle Scribe screens. Scenario time advances 1/30 s per
 //! captured frame, independent of the pacing, so runs are deterministic.
 
-use protocol::{Battery, PenPhase, Rotation};
+use protocol::{Battery, PenPhase, Rotation, Stats};
 use sender::{Frame, FrameSource};
 
 // Same geometry as the device (report §4).
@@ -159,6 +159,27 @@ impl FrameSource for Scenario {
 
     fn battery(&self) -> Option<Battery> {
         self.battery
+    }
+
+    /// Plausible values (as read on the Kindle, 22/11/2026); the daemon's
+    /// CPU and the ink delay move, so the HUD visibly updates.
+    fn stats(&self) -> Option<Stats> {
+        let wave = (self.n % 60) as u16;
+        Some(Stats {
+            cpu_total_permille: Some(100 + wave),
+            cpu_daemon_permille: Some(20 + wave / 2),
+            cpu_temp_decicelsius: Some(244),
+            mem_available_kb: Some(489_688),
+            wifi_dbm: Some(-66),
+            battery_ma: Some(-161),
+            battery_avg_ma: Some(-144),
+            battery_mv: Some(4110),
+            charge_mah: Some(2388),
+            copy_window_us: Some(3000),
+            copy_full_us: Some(45_000),
+            ink_latency_ms: Some(30 + wave / 4),
+            ping_echo: None,
+        })
     }
 
     /// Rotation of the frame that the next `capture` returns.

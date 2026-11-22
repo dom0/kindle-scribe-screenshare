@@ -8,8 +8,8 @@ use std::fmt;
 use std::io::{self, Read, Write};
 
 /// 2: adds `Pen` (laser pointer). 3: adds `Ping` (client keepalive).
-/// 4: adds `Battery`.
-pub const VERSION: u16 = 4;
+/// 4: adds `Battery`. 5: adds `Stats` and `WantStats`, numbers `Ping`.
+pub const VERSION: u16 = 5;
 pub const MAX_MESSAGE_LEN: u32 = 16 * 1024 * 1024;
 
 const TYPE_HELLO: u8 = 0x01;
@@ -18,8 +18,10 @@ const TYPE_TILE: u8 = 0x03;
 const TYPE_FRAME_END: u8 = 0x04;
 const TYPE_PEN: u8 = 0x05;
 const TYPE_BATTERY: u8 = 0x06;
+const TYPE_STATS: u8 = 0x07;
 const TYPE_REQUEST_KEYFRAME: u8 = 0x10;
 const TYPE_PING: u8 = 0x11;
+const TYPE_WANT_STATS: u8 = 0x12;
 
 const CODEC_RAW: u8 = 0;
 const CODEC_LZ4: u8 = 1;
@@ -81,6 +83,39 @@ pub struct Battery {
     pub charging: bool,
 }
 
+/// The daemon's answer to the last `Ping`: its number, and how long the
+/// daemon held it before this `Stats` went out. The client subtracts the
+/// hold from the time since it sent the ping: that is the round trip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PingEcho {
+    pub seq: u32,
+    pub hold_us: u32,
+}
+
+/// What the Kindle measures for the diagnostic HUD; `None`: not available.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// All cores together, ‰.
+    pub cpu_total_permille: Option<u16>,
+    /// The daemon, ‰ of one core (like `top`).
+    pub cpu_daemon_permille: Option<u16>,
+    pub cpu_temp_decicelsius: Option<i16>,
+    pub mem_available_kb: Option<u32>,
+    pub wifi_dbm: Option<i8>,
+    /// Battery current, negative while discharging.
+    pub battery_ma: Option<i32>,
+    pub battery_avg_ma: Option<i32>,
+    pub battery_mv: Option<u32>,
+    /// Charge left.
+    pub charge_mah: Option<u32>,
+    /// Duration of the last framebuffer copy of a pen window / of the page.
+    pub copy_window_us: Option<u32>,
+    pub copy_full_us: Option<u32>,
+    /// Pen movement → ink found by a scan, average since the last `Stats`.
+    pub ink_latency_ms: Option<u16>,
+    pub ping_echo: Option<PingEcho>,
+}
+
 /// A rectangle of the screen; `pixels` holds `w * h` grey bytes, row by row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tile {
@@ -101,7 +136,12 @@ pub enum Message {
     /// Pen position in screen pixels (laser pointer while hovering).
     Pen { x: u16, y: u16, phase: PenPhase },
     /// Client → daemon: "still here"; a daemon that hears nothing quits.
-    Ping,
+    /// Numbered so that the echo in `Stats` measures the round trip.
+    Ping { seq: u32 },
+    /// Client → daemon: send `Stats` (about once a second) or stop.
+    WantStats(bool),
+    /// Daemon → client, only while asked for.
+    Stats(Stats),
     /// Battery charge, sent after `Hello` and whenever it changes.
     Battery(Battery),
 }
@@ -182,7 +222,18 @@ pub fn write_message<W: Write>(w: &mut W, msg: &Message) -> io::Result<()> {
             TYPE_FRAME_END
         }
         Message::RequestKeyframe => TYPE_REQUEST_KEYFRAME,
-        Message::Ping => TYPE_PING,
+        Message::Ping { seq } => {
+            body.extend(seq.to_le_bytes());
+            TYPE_PING
+        }
+        Message::WantStats(on) => {
+            body.push(u8::from(*on));
+            TYPE_WANT_STATS
+        }
+        Message::Stats(stats) => {
+            write_stats(&mut body, stats);
+            TYPE_STATS
+        }
         Message::Pen { x, y, phase } => {
             body.extend(x.to_le_bytes());
             body.extend(y.to_le_bytes());
@@ -263,7 +314,9 @@ pub fn read_message<R: Read>(r: &mut R) -> Result<Message, ProtocolError> {
         }
         TYPE_FRAME_END => Message::FrameEnd { seq: body.u32()? },
         TYPE_REQUEST_KEYFRAME => Message::RequestKeyframe,
-        TYPE_PING => Message::Ping,
+        TYPE_PING => Message::Ping { seq: body.u32()? },
+        TYPE_WANT_STATS => Message::WantStats(body.flag()?),
+        TYPE_STATS => Message::Stats(read_stats(&mut body)?),
         TYPE_PEN => Message::Pen {
             x: body.u16()?,
             y: body.u16()?,
@@ -289,6 +342,56 @@ pub fn read_message<R: Read>(r: &mut R) -> Result<Message, ProtocolError> {
     Ok(msg)
 }
 
+/// Each field: presence byte (0/1), then the value if present.
+fn write_stats(body: &mut Vec<u8>, s: &Stats) {
+    fn opt<const N: usize>(body: &mut Vec<u8>, value: Option<[u8; N]>) {
+        match value {
+            Some(bytes) => {
+                body.push(1);
+                body.extend(bytes);
+            }
+            None => body.push(0),
+        }
+    }
+    opt(body, s.cpu_total_permille.map(u16::to_le_bytes));
+    opt(body, s.cpu_daemon_permille.map(u16::to_le_bytes));
+    opt(body, s.cpu_temp_decicelsius.map(i16::to_le_bytes));
+    opt(body, s.mem_available_kb.map(u32::to_le_bytes));
+    opt(body, s.wifi_dbm.map(i8::to_le_bytes));
+    opt(body, s.battery_ma.map(i32::to_le_bytes));
+    opt(body, s.battery_avg_ma.map(i32::to_le_bytes));
+    opt(body, s.battery_mv.map(u32::to_le_bytes));
+    opt(body, s.charge_mah.map(u32::to_le_bytes));
+    opt(body, s.copy_window_us.map(u32::to_le_bytes));
+    opt(body, s.copy_full_us.map(u32::to_le_bytes));
+    opt(body, s.ink_latency_ms.map(u16::to_le_bytes));
+    let echo = s.ping_echo.map(|e| {
+        let mut bytes = [0u8; 8];
+        bytes[..4].copy_from_slice(&e.seq.to_le_bytes());
+        bytes[4..].copy_from_slice(&e.hold_us.to_le_bytes());
+        bytes
+    });
+    opt(body, echo);
+}
+
+fn read_stats(body: &mut Body<'_>) -> Result<Stats, ProtocolError> {
+    Ok(Stats {
+        cpu_total_permille: body.opt(Body::u16)?,
+        cpu_daemon_permille: body.opt(Body::u16)?,
+        cpu_temp_decicelsius: body.opt(|b| Ok(i16::from_le_bytes(b.take()?)))?,
+        mem_available_kb: body.opt(Body::u32)?,
+        wifi_dbm: body.opt(|b| Ok(i8::from_le_bytes(b.take()?)))?,
+        battery_ma: body.opt(|b| Ok(i32::from_le_bytes(b.take()?)))?,
+        battery_avg_ma: body.opt(|b| Ok(i32::from_le_bytes(b.take()?)))?,
+        battery_mv: body.opt(Body::u32)?,
+        charge_mah: body.opt(Body::u32)?,
+        copy_window_us: body.opt(Body::u32)?,
+        copy_full_us: body.opt(Body::u32)?,
+        ink_latency_ms: body.opt(Body::u16)?,
+        ping_echo: body.opt(|b| Ok(PingEcho { seq: b.u32()?, hold_us: b.u32()? }))?,
+    })
+}
+
 /// Cursor over a message body that reports short bodies as `Malformed`.
 struct Body<'a>(&'a [u8]);
 
@@ -312,6 +415,19 @@ impl Body<'_> {
 
     fn u32(&mut self) -> Result<u32, ProtocolError> {
         Ok(u32::from_le_bytes(self.take()?))
+    }
+
+    fn flag(&mut self) -> Result<bool, ProtocolError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(ProtocolError::Malformed("flag not 0 or 1")),
+        }
+    }
+
+    /// A presence flag, then the value read by `read` if present.
+    fn opt<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T, ProtocolError>) -> Result<Option<T>, ProtocolError> {
+        if self.flag()? { read(self).map(Some) } else { Ok(None) }
     }
 }
 
@@ -357,7 +473,11 @@ mod tests {
             Message::Pen { x: 500, y: 600, phase: PenPhase::Hover },
             Message::Pen { x: 0, y: 0, phase: PenPhase::Far },
             Message::Pen { x: 2479, y: 1859, phase: PenPhase::Touching },
-            Message::Ping,
+            Message::Ping { seq: 7 },
+            Message::WantStats(true),
+            Message::WantStats(false),
+            Message::Stats(Stats::default()),
+            Message::Stats(kindle_stats()),
             Message::Battery(Battery { percent: 80, charging: false }),
             Message::Battery(Battery { percent: 100, charging: true }),
         ];
@@ -425,6 +545,37 @@ mod tests {
     #[test]
     fn bad_pen_phase_rejected() {
         let bytes = [6, 0, 0, 0, 0x05, 0xF4, 0x01, 0x58, 0x02, 9];
+        assert!(matches!(decode(&bytes), Err(ProtocolError::Malformed(_))));
+    }
+
+    /// Every field set, with the values read on the Kindle (22/11/2026).
+    fn kindle_stats() -> Stats {
+        Stats {
+            cpu_total_permille: Some(120),
+            cpu_daemon_permille: Some(42),
+            cpu_temp_decicelsius: Some(244),
+            mem_available_kb: Some(493568),
+            wifi_dbm: Some(-66),
+            battery_ma: Some(-161),
+            battery_avg_ma: Some(-144),
+            battery_mv: Some(4110),
+            charge_mah: Some(2388),
+            copy_window_us: Some(3000),
+            copy_full_us: Some(45000),
+            ink_latency_ms: Some(45),
+            ping_echo: Some(PingEcho { seq: 9, hold_us: 1500 }),
+        }
+    }
+
+    #[test]
+    fn stats_bad_presence_byte_rejected() {
+        let bytes = [2, 0, 0, 0, 0x07, 2];
+        assert!(matches!(decode(&bytes), Err(ProtocolError::Malformed(_))));
+    }
+
+    #[test]
+    fn want_stats_bad_flag_rejected() {
+        let bytes = [2, 0, 0, 0, 0x12, 2];
         assert!(matches!(decode(&bytes), Err(ProtocolError::Malformed(_))));
     }
 

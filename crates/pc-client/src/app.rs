@@ -15,6 +15,7 @@ use eframe::egui::{
 use crate::canvas::{Canvas, DirtyRect, Pointer};
 use crate::config;
 use crate::connection::{self, Connection, Shared, Status};
+use crate::hud::{Hud, draw_hud, hud_lines};
 use crate::layout::{Crop, place, source_to_window};
 use crate::menu::{battery_badge, paint_battery, status_badge};
 use crate::settings::{FormAction, SettingsForm, SettingsWindow, settings_viewport_id, show_settings};
@@ -34,6 +35,19 @@ pub fn visible_pointer(pointer: Option<Pointer>, status: &Status, now: Instant) 
         return None;
     }
     (now.saturating_duration_since(p.at) <= POINTER_TTL).then_some((p.x, p.y))
+}
+
+/// Shows or hides the HUD (F12 and Vista → HUD diagnostico).
+pub fn toggle_hud(shared: &Mutex<Shared>) {
+    let hud = &mut shared.lock().unwrap().hud;
+    hud.visible = !hud.visible;
+}
+
+/// Top left of the status overlay: below the HUD when it is shown, so the
+/// last values stay readable while disconnected.
+pub fn overlay_origin(area: egui::Rect, hud: Option<egui::Rect>) -> egui::Pos2 {
+    let top = hud.map_or(area.top(), |h| h.bottom());
+    egui::pos2(area.left() + 12.0, top + 12.0)
 }
 
 /// Overlay text for `status`: main line and optional detail; `None` when connected.
@@ -170,7 +184,7 @@ pub struct ViewerApp {
 
 impl ViewerApp {
     pub fn new(ctx: &egui::Context, setup: AppSetup) -> ViewerApp {
-        let shared = Shared { canvas: Canvas::new(), status: Status::Connecting, last_error: None };
+        let shared = Shared { canvas: Canvas::new(), status: Status::Connecting, last_error: None, hud: Hud::default() };
         let mut app = ViewerApp {
             shared: Arc::new(Mutex::new(shared)),
             texture: None,
@@ -295,6 +309,11 @@ impl ViewerApp {
                             ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(true));
                             ui.close();
                         }
+                        let mut hud = self.shared.lock().unwrap().hud.visible;
+                        if ui.checkbox(&mut hud, "HUD diagnostico (F12)").clicked() {
+                            toggle_hud(&self.shared);
+                            ui.close();
+                        }
                     });
                     ui.menu_button("Aiuto", |ui| {
                         if ui.button("Informazioni").clicked() {
@@ -367,7 +386,22 @@ impl ViewerApp {
         (upload, size, canvas.rotation, status, pointer, battery)
     }
 
-    fn draw_overlay(&self, ui: &egui::Ui, area: egui::Rect, status: &Status) {
+    /// The F12 HUD, greyed while not connected; returns its box if shown.
+    fn draw_hud(&self, ui: &egui::Ui, area: egui::Rect, status: &Status) -> Option<egui::Rect> {
+        let view = {
+            let shared = self.shared.lock().unwrap();
+            let hud = &shared.hud;
+            hud.visible.then(|| (hud_lines(hud, shared.canvas.battery, Instant::now()), hud.history.clone()))
+        };
+        let (lines, history) = view?;
+        let dim = !matches!(status, Status::Connected) || self.manual_disconnect;
+        let frame = draw_hud(ui.painter(), area, &lines, &history, dim);
+        // The session line counts minutes even when nothing arrives.
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        Some(frame)
+    }
+
+    fn draw_overlay(&self, ui: &egui::Ui, area: egui::Rect, hud: Option<egui::Rect>, status: &Status) {
         if self.manual_disconnect {
             return;
         }
@@ -379,7 +413,7 @@ impl ViewerApp {
             return;
         };
         let painter = ui.painter();
-        let origin = area.left_top() + egui::vec2(12.0, 12.0);
+        let origin = overlay_origin(area, hud);
         let main = painter.layout_no_wrap(main, FontId::proportional(18.0), Color32::WHITE);
         let detail = detail.map(|d| painter.layout_no_wrap(d, FontId::proportional(13.0), Color32::LIGHT_GRAY));
         let width = main.size().x.max(detail.as_ref().map_or(0.0, |d| d.size().x));
@@ -402,6 +436,9 @@ impl eframe::App for ViewerApp {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!fullscreen));
         } else if fullscreen && ctx.input(|i| i.key_pressed(Key::Escape)) {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+        }
+        if ctx.input(|i| i.key_pressed(Key::F12)) {
+            toggle_hud(&self.shared);
         }
         let (upload, size, rotation, status, pointer, battery) = self.take_upload();
         match upload {
@@ -442,7 +479,8 @@ impl eframe::App for ViewerApp {
             // Repaint soon so a pointer that stops updating disappears.
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
-        self.draw_overlay(ui, area, &status);
+        let hud = self.draw_hud(ui, area, &status);
+        self.draw_overlay(ui, area, hud, &status);
         if matches!(status, Status::Disconnected { .. }) && !self.manual_disconnect {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
@@ -456,6 +494,41 @@ mod tests {
     use super::*;
     use crate::canvas::Pointer;
     use protocol::{Message, Rotation, Tile};
+
+    #[test]
+    fn toggle_hud_flips_visibility() {
+        let shared = Mutex::new(Shared {
+            canvas: Canvas::new(),
+            status: Status::Connecting,
+            last_error: None,
+            hud: Hud::default(),
+        });
+        toggle_hud(&shared);
+        assert!(shared.lock().unwrap().hud.visible);
+        toggle_hud(&shared);
+        assert!(!shared.lock().unwrap().hud.visible);
+    }
+
+    #[test]
+    fn overlay_goes_below_the_hud() {
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 30.0), egui::vec2(600.0, 800.0));
+        assert_eq!(overlay_origin(area, None), egui::pos2(12.0, 42.0));
+        let hud = egui::Rect::from_min_max(egui::pos2(0.0, 30.0), egui::pos2(350.0, 170.0));
+        assert_eq!(overlay_origin(area, Some(hud)), egui::pos2(12.0, 182.0));
+    }
+
+    #[test]
+    fn draw_hud_reports_its_box() {
+        let ctx = egui::Context::default();
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 30.0), egui::vec2(600.0, 800.0));
+        let mut drawn = egui::Rect::NOTHING;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let lines = crate::hud::hud_lines(&Hud::default(), None, Instant::now());
+            drawn = draw_hud(ui.painter(), area, &lines, &Default::default(), false);
+        });
+        output.textures_delta.clear();
+        assert!(area.contains_rect(drawn) && drawn.height() > 60.0, "{drawn:?}");
+    }
 
     #[test]
     fn connected_has_no_overlay() {
