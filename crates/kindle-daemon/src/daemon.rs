@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use protocol::{PenPhase, Rotation, Stats};
-use sender::{Commands, Frame, Rect, Region, Session, align_to_tiles, take_ping_echo};
+use sender::{Commands, Frame, Rect, Region, Session, align_to_tiles, take_ping};
 
 use crate::battery::read_battery;
 use crate::fb::FbGeometry;
@@ -180,13 +180,13 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
         stats_wanted = wanted;
         if wanted && last_stats.is_none_or(|t| now.saturating_duration_since(t) >= cfg.stats_interval) {
             last_stats = Some(now);
-            session.set_stats(Stats {
+            let stats = Stats {
                 copy_window_us: times.copy_window_us,
                 copy_full_us: times.copy_full_us,
                 ink_latency_ms: times.ink_average_ms(),
-                ping_echo: take_ping_echo(commands, now),
                 ..sys.sample()
-            });
+            };
+            session.set_stats(stats, take_ping(commands));
         }
         let plan = scheduler.plan(now, tracker.state().near, pen_rect, need_full, geo.width, geo.height);
         let sent = match plan {

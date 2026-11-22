@@ -37,7 +37,8 @@ pub struct Session {
     /// Battery to write with the next send, and the last one queued.
     battery_pending: Option<Battery>,
     battery_last: Option<Battery>,
-    stats: Option<Stats>,
+    /// Stats to send, and the ping to echo with them (number, arrival).
+    stats: Option<(Stats, Option<(u32, Instant)>)>,
     last_sent_tiles: usize,
     seq: u32,
 }
@@ -78,9 +79,12 @@ impl Session {
         }
     }
 
-    /// Reports `stats` with the next send (once; a newer value replaces it).
-    pub fn set_stats(&mut self, stats: Stats) {
-        self.stats = Some(stats);
+    /// Reports `stats` with the next send (once; a newer value replaces it),
+    /// echoing `ping`. The hold is measured when the stats leave, so the
+    /// work in between (framebuffer copy, waiting for a send) is not
+    /// counted as network time by the client.
+    pub fn set_stats(&mut self, stats: Stats, ping: Option<(u32, Instant)>) {
+        self.stats = Some((stats, ping));
     }
 
     /// How many tiles the last send carried.
@@ -108,6 +112,17 @@ impl Session {
         if !self.hello_sent {
             write_message(out, &Message::Hello { version: VERSION })?;
             self.hello_sent = true;
+        }
+        if let Some((stats, ping)) = self.stats.take() {
+            // First and flushed at once: diffing and writing the tiles is
+            // not part of the round trip either.
+            let now = Instant::now();
+            let ping_echo = ping.map(|(seq, at)| PingEcho {
+                seq,
+                hold_us: u32::try_from(now.saturating_duration_since(at).as_micros()).unwrap_or(u32::MAX),
+            });
+            write_message(out, &Message::Stats(Stats { ping_echo, ..stats }))?;
+            out.flush()?;
         }
         let geometry = (frame.width, frame.height, rotation);
         let geometry_changed = self.geometry != Some(geometry);
@@ -149,9 +164,6 @@ impl Session {
         if let Some(battery) = self.battery_pending.take() {
             write_message(out, &Message::Battery(battery))?;
         }
-        if let Some(stats) = self.stats.take() {
-            write_message(out, &Message::Stats(stats))?;
-        }
         write_message(out, &Message::FrameEnd { seq: self.seq })?;
         self.seq = self.seq.wrapping_add(1);
         out.flush()
@@ -172,11 +184,9 @@ pub struct Commands {
     pub last_ping: Arc<Mutex<Option<(u32, Instant)>>>,
 }
 
-/// The echo of the last ping, if one arrived since the last call.
-pub fn take_ping_echo(commands: &Commands, now: Instant) -> Option<PingEcho> {
-    let (seq, at) = commands.last_ping.lock().unwrap().take()?;
-    let hold_us = u32::try_from(now.saturating_duration_since(at).as_micros()).unwrap_or(u32::MAX);
-    Some(PingEcho { seq, hold_us })
+/// The last ping (number, arrival) if one arrived since the last call.
+pub fn take_ping(commands: &Commands) -> Option<(u32, Instant)> {
+    commands.last_ping.lock().unwrap().take()
 }
 
 /// Reads client commands on a background thread until EOF or an error.
@@ -261,7 +271,7 @@ pub fn run<W: Write, R: Read + Send + 'static>(
             && let Some(stats) = source.stats()
         {
             last_stats = Some(now);
-            session.set_stats(Stats { ping_echo: take_ping_echo(&commands, now), ..stats });
+            session.set_stats(stats, take_ping(&commands));
         }
         if let Some((x, y, phase)) = source.pointer() {
             session.set_pen(x, y, phase);
@@ -286,7 +296,7 @@ pub fn run<W: Write, R: Read + Send + 'static>(
 mod tests {
     use super::*;
     use crate::Region;
-    use protocol::{Battery, PenPhase, PingEcho, Stats, Tile};
+    use protocol::{Battery, PenPhase, Stats, Tile};
     use std::io::{self, Cursor, Write};
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
@@ -508,25 +518,35 @@ mod tests {
     }
 
     #[test]
-    fn take_ping_echo_reports_hold_and_consumes() {
+    fn take_ping_consumes_the_last_ping() {
         let commands = spawn_command_reader(OpenInput);
         let t0 = Instant::now();
         *commands.last_ping.lock().unwrap() = Some((5, t0));
-        let echo = take_ping_echo(&commands, t0 + Duration::from_millis(10));
-        assert_eq!(echo, Some(PingEcho { seq: 5, hold_us: 10_000 }));
-        assert_eq!(take_ping_echo(&commands, t0 + Duration::from_millis(20)), None);
+        assert_eq!(take_ping(&commands), Some((5, t0)));
+        assert_eq!(take_ping(&commands), None);
     }
 
     #[test]
-    fn stats_are_sent_once_before_frame_end() {
+    fn stats_are_sent_once_before_the_tiles() {
         let (mut session, mut source) = (Session::new(64), StaticSource::new());
         let stats = Stats { cpu_total_permille: Some(120), ..Stats::default() };
-        session.set_stats(stats);
+        session.set_stats(stats, None);
         let msgs = tick(&mut session, &mut source);
-        let n = msgs.len();
-        assert_eq!(msgs[n - 2], Message::Stats(stats));
-        assert_eq!(msgs[n - 1], Message::FrameEnd { seq: 0 });
+        // Right after Hello: the tiles' write time is not part of the hold.
+        assert_eq!(msgs[1], Message::Stats(stats));
         assert!(!tick(&mut session, &mut source).iter().any(|m| matches!(m, Message::Stats(_))), "stats sent twice");
+    }
+
+    #[test]
+    fn stats_hold_is_measured_when_sent() {
+        let (mut session, mut source) = (Session::new(64), StaticSource::new());
+        session.set_stats(Stats::default(), Some((3, Instant::now())));
+        // The daemon's work between building the stats and sending them
+        // (the framebuffer copy) is time the ping was held.
+        std::thread::sleep(Duration::from_millis(30));
+        let echo = stats_of(&tick(&mut session, &mut source))[0].ping_echo.expect("echo");
+        assert_eq!(echo.seq, 3);
+        assert!(echo.hold_us >= 30_000, "hold {} µs", echo.hold_us);
     }
 
     #[test]
