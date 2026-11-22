@@ -53,6 +53,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 | D19 | **Keepalive**: il client manda `Ping` al demone a ogni `FrameEnd` (al massimo 1/s, protocollo v3); il demone esce da solo dopo **10 s** senza messaggi dal client, con un thread separato che scatta anche se un invio è bloccato | Evita demoni che scansionano per nessuno quando il PC sparisce senza chiudere la connessione. Verificato sul Kindle: senza ping esce in 10,6 s; con il client vero resta vivo; chiudendo il client esce |
 | D20 | **App desktop**: barra dei menu (Kindle → Connetti/Disconnetti, Impostazioni…; Vista → Schermo intero; Aiuto → Informazioni) con lo stato a destra senza indirizzo; impostazioni di connessione in una finestra separata, salvate in `~/.config/kindle-screenshare/`; schermo intero del solo canvas (F11/Esc); errori ssh tradotti; `make install` e installer `.run` in `/usr/local` con `.desktop` e icona | Scelte dell'utente (menu, impostazioni, installer copiabile, schermo intero senza menu); design in `docs/superpowers/specs/2026-10-17-ui-installer-design.md` |
 | D21 | **Batteria del Kindle nella barra di stato**: a destra di «Connesso», un'icona disegnata e la percentuale (`80%`), rossa a ≤ 15 %; niente sullo stato di ricarica. Il demone legge `capacity` e `status` da `/sys/class/power_supply` (prima voce `type=Battery` con `capacity` leggibile: `bd71827_bat`, non `bq256xx-battery`) all'avvio e ogni 30 s, e manda il messaggio `Battery` (protocollo v4) solo quando cambia; il viewer lo azzera a ogni riconnessione | Scelte dell'utente (posizione accanto a «Connesso», solo la percentuale, sempre l'icona della batteria). Lettura di file sysfs invece di `lipc-get-prop` (stesso valore, nessun processo avviato). L'icona è disegnata perché i font predefiniti di egui 0.37 non hanno emoji. `current_now` (consumo istantaneo) resta per l'HUD diagnostico; design in `docs/superpowers/specs/2026-11-22-batteria-design.md` |
+| D22 | **HUD diagnostico (F12)**, stile MangoHud, in alto a sinistra sopra l'immagine, spento a ogni avvio: CPU del Kindle (totale e del demone), temperatura CPU, RAM; batteria (corrente, tensione, autonomia stimata, calo dall'avvio dell'app); WiFi (dBm); RTT, aggiornamenti/s, kB/s con grafico dell'ultimo minuto; tile per aggiornamento, compressione, tempo di copia del framebuffer; ritardo penna → inchiostro sul Kindle. Protocollo v5: `WantStats` (client → demone), `Stats` ogni secondo solo mentre richiesto, `Ping` numerato con eco nella `Stats` per misurare l'RTT | Scelte dell'utente (overlay simile a MangoHud, «tutte info utili»). Il demone legge solo file di `/proc` e `/sys` e solo con l'HUD acceso. L'RTT senza risposta immediata (eco + tempo trattenuto) evita di far scrivere su stdout al thread dei comandi. Design in `docs/superpowers/specs/2026-11-22-hud-design.md` |
 
 ## 4. Architettura (fase 1)
 
@@ -103,6 +104,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 - Avvia il demone sul Kindle via SSH all'apertura e ci parla via stdin/stdout (D10); chiudendo il client il demone termina (D9).
 - **Riconnessione automatica** quando il Kindle torna dallo standby o la rete cade (D12); mostra lo stato "disconnesso" senza chiudersi.
 - **Batteria del Kindle** accanto allo stato, mentre è connesso (D21).
+- **HUD diagnostico** con F12 (D22).
 
 ### Protocollo (bozza)
 - Handshake: risoluzione, stride, bpp, dimensione tile, range assi penna.
@@ -126,7 +128,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 |----|---------------------|-------|
 | R1 | Tratti nel framebuffer solo a fine segno | **Escluso nel Notebook** (T2); presente nei PDF (Fase 1), accettato: O3 wontfix |
 | R2 | Framebuffer non in cache → letture lente | **Confermato ma gestibile**: copia a blocchi in RAM, mai elaborare in place (T3) |
-| R3 | Consumo batteria (scansione + WiFi) | CPU misurata in Fase 1: `kindle-daemon` 2–8% mentre si scrive, ~1 scansione al secondo a riposo; consumo di batteria vero ancora da misurare (Fase 2) |
+| R3 | Consumo batteria (scansione + WiFi) | CPU misurata in Fase 1: `kindle-daemon` 2–8% mentre si scrive, ~1 scansione al secondo a riposo; consumo di batteria ora **osservabile con l'HUD** (D22: corrente, autonomia, calo della sessione), misura vera ancora da fare |
 | R4 | Un aggiornamento firmware potrebbe togliere l'accesso root o cambiare framebuffer e input | Aperto: testato solo sul firmware 5.19.3 |
 | R5 | Formato notebook proprietario | Accettato (D2) |
 | R6 | WiFi spento in standby → connessione persa durante la call | Accettato (D12): riconnessione automatica nel client; "keep reachable" attivo |
@@ -134,7 +136,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 | R10 | In orizzontale framebuffer e/o coordinate penna potrebbero cambiare orientamento | **Chiarito** (T6/T6b): il framebuffer è sempre dritto, cambia la geometria in orizzontale e la mappatura della penna (vedi §4); resta da verificare `rotate` 0 |
 | R11 | `/tmp` (= `/var/tmp`) è scrivibile da tutti senza sticky bit e sul Kindle girano processi non root: in teoria uno di loro potrebbe sostituire `/tmp/kindle-daemon` prima che root lo esegua | **Accettato** dall'utente (prototipo a uso personale); alternativa pronta: `/var/kindle-screenshare/` (RAM, solo root) |
 | R8 | Il server SSH sul Kindle è software di terzi, non testato dal suo autore sullo Scribe | Funziona sul nostro dispositivo; da tenere d'occhio |
-| R9 | Ritardo tratto → framebuffer misurato solo con granularità ~0,2 s | Da misurare con il demone (timestamp evento penna vs tile cambiata) |
+| R9 | Ritardo tratto → framebuffer misurato solo con granularità ~0,2 s | **Misurato dal demone** e mostrato nell'HUD (D22: penna → prima scansione con inchiostro, risoluzione ~33 ms) |
 
 ## 7. Risultati dei test sul dispositivo
 
@@ -155,7 +157,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 
 1. **Fase 0 (PC, senza Kindle):** "Kindle finto" che genera frame/tile di test → protocollo → viewer in finestra nativa.
 2. **Fase 1:** ~~accesso SSH~~ ✔ · ~~test T1–T4~~ ✔ · ~~T6/T6b/T7~~ ✔ · ~~demone con scansione guidata dalla penna, avviato dal client via SSH, con rotazione e riconnessione~~ ✔ (17/10/2026).
-3. **Fase 2:** tuning (dimensione tile, compressione, frequenze, batteria); ~~cambio pagina più rapido~~ ✔ (D18); ~~keepalive client → demone~~ ✔ (D19); ~~carica della batteria nel viewer~~ ✔ (D21); punti minori rimandati in Fase 0.
+3. **Fase 2:** tuning (dimensione tile, compressione, frequenze, batteria); ~~cambio pagina più rapido~~ ✔ (D18); ~~keepalive client → demone~~ ✔ (D19); ~~carica della batteria nel viewer~~ ✔ (D21); ~~HUD diagnostico~~ ✔ (D22); punti minori rimandati in Fase 0.
 4. **Fase 3:** valutazione O1/O2 come ottimizzazione (con T5), eventuale O4/O7.
 
 ## 9. Decisioni aperte
@@ -177,7 +179,7 @@ Fuori scope (per ora): usare il Kindle come tavoletta per app desktop; mostrare 
 1. Sul Kindle: avviare il server SSH (dopo ogni riavvio).
 2. Sul PC: `make` (compila viewer e demone), poi `sudo make install`; oppure `make installer` e, su ogni macchina Void, `sudo ./dist/kindle-screenshare-<versione>-x86_64.run` (`--uninstall` per rimuovere). Alla prima installazione COSMIC mostra l'icona solo dopo `pkill -u $USER -x cosmic-launcher` (si riavvia da solo; idem `cosmic-panel` per il dock) o al prossimo accesso: legge le cartelle delle icone all'avvio.
 3. Avviare **Kindle Scribe** dal menu delle applicazioni. Al primo avvio si apre **Kindle → Impostazioni**: indirizzo (es. `192.168.1.161`), porta (2022), chiave privata facoltativa (vuota ⇒ agent ssh); se è indicata, sotto compare la sua chiave pubblica, da copiare in `usbnetlite/etc/dropbear/authorized_keys` sul Kindle.
-4. In call: condividere la finestra **Kindle Scribe**; **F11** per lo schermo intero del solo canvas.
+4. In call: condividere la finestra **Kindle Scribe**; **F11** per lo schermo intero del solo canvas; **F12** per l'HUD diagnostico (visibile anche ai partecipanti mentre è acceso).
 5. Sviluppo: `./target/release/pc-client -- ./target/release/fake-kindle` (Kindle finto; `--battery 12` per la batteria quasi scarica) o `--kindle root@<ip>`.
 
 ---
