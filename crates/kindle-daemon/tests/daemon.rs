@@ -122,7 +122,59 @@ fn commands(closed: bool) -> Commands {
 }
 
 fn config(sched: SchedulerConfig, max_frames: u64) -> DaemonConfig {
-    DaemonConfig { tile: 64, sched, ranges: RANGES, max_frames: Some(max_frames) }
+    DaemonConfig {
+        tile: 64,
+        sched,
+        ranges: RANGES,
+        max_frames: Some(max_frames),
+        battery: None,
+        battery_interval: Duration::from_secs(30),
+    }
+}
+
+/// A battery directory with `capacity` 80, read at every tick.
+fn battery_config(name: &str, max_frames: u64) -> (DaemonConfig, std::path::PathBuf) {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("battery").join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("type"), "Battery\n").unwrap();
+    std::fs::write(dir.join("capacity"), "80\n").unwrap();
+    std::fs::write(dir.join("status"), "Discharging\n").unwrap();
+    let cfg = DaemonConfig { battery: Some(dir.clone()), battery_interval: Duration::ZERO, ..config(fast_full(), max_frames) };
+    (cfg, dir)
+}
+
+fn batteries(msgs: &[Message]) -> Vec<u8> {
+    msgs.iter()
+        .filter_map(|m| match m {
+            Message::Battery(b) => Some(b.percent),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn daemon_reports_battery_once_then_on_change() {
+    let (cfg, dir) = battery_config("change", 4);
+    let write_79: Action = Box::new(move || std::fs::write(dir.join("capacity"), "79\n").unwrap());
+    let mut pen = FakePen { drains: 0, touches: Vec::new(), script: vec![(2, Vec::new(), Some(write_79))] };
+    let mut out = Vec::new();
+    run_daemon(&mut FakeScreen::new(white_buffer()), &mut pen, &mut out, &commands(false), &cfg).unwrap();
+    let msgs = decode(&out);
+    assert_eq!(batteries(&msgs), vec![80, 79]);
+    let first_battery = msgs.iter().position(|m| matches!(m, Message::Battery(_))).unwrap();
+    let first_end = msgs.iter().position(|m| matches!(m, Message::FrameEnd { .. })).unwrap();
+    assert!(first_battery < first_end, "battery not in the first frame");
+}
+
+#[test]
+fn unreadable_battery_is_skipped() {
+    let (cfg, dir) = battery_config("unreadable", 4);
+    let remove: Action = Box::new(move || std::fs::remove_file(dir.join("capacity")).unwrap());
+    let mut pen = FakePen { drains: 0, touches: Vec::new(), script: vec![(2, Vec::new(), Some(remove))] };
+    let mut out = Vec::new();
+    run_daemon(&mut FakeScreen::new(white_buffer()), &mut pen, &mut out, &commands(false), &cfg).unwrap();
+    assert_eq!(batteries(&decode(&out)), vec![80]);
 }
 
 fn fast_full() -> SchedulerConfig {

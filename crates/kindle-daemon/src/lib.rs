@@ -6,3 +6,4 @@ pub mod fb;
 pub mod scheduler;
 pub mod daemon;
 pub mod device;
+pub mod battery;

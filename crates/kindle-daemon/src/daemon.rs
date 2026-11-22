@@ -2,12 +2,14 @@
 //! send. Generic over the screen and the pen so it runs on the PC in tests.
 
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use protocol::{PenPhase, Rotation};
 use sender::{Commands, Frame, Rect, Region, Session, align_to_tiles};
 
+use crate::battery::read_battery;
 use crate::fb::FbGeometry;
 use crate::mapping::{PenRanges, pen_to_screen, raw_box_to_rect};
 use crate::pen::PenTracker;
@@ -42,6 +44,10 @@ pub struct DaemonConfig {
     pub sched: SchedulerConfig,
     pub ranges: PenRanges,
     pub max_frames: Option<u64>,
+    /// The battery's sysfs directory, if one was found.
+    pub battery: Option<PathBuf>,
+    /// How often the battery is read again.
+    pub battery_interval: Duration,
 }
 
 /// Runs until `max_frames` sends, until the client closes stdin
@@ -62,6 +68,7 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
     let mut was_active = false;
     let mut last_phase = PenPhase::Far;
     let mut last_probe: Option<u64> = None;
+    let mut last_battery_read: Option<Instant> = None;
     let mut frames = 0u64;
     while cfg.max_frames.is_none_or(|max| frames < max) {
         if commands.closed.load(Ordering::SeqCst) {
@@ -112,6 +119,16 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
             let (x, y) = pen_to_screen(pen.raw, cfg.ranges, geo.rotate, geo.width, geo.height);
             session.set_pen(x as u16, y as u16, phase);
             last_phase = phase;
+        }
+        // The session sends it only when it changed; a failed read waits
+        // for the next one.
+        if let Some(dir) = &cfg.battery
+            && last_battery_read.is_none_or(|t| now.saturating_duration_since(t) >= cfg.battery_interval)
+        {
+            last_battery_read = Some(now);
+            if let Ok(battery) = read_battery(dir) {
+                session.set_battery(battery);
+            }
         }
         let plan = scheduler.plan(now, tracker.state().near, pen_rect, need_full, geo.width, geo.height);
         let sent = match plan {
