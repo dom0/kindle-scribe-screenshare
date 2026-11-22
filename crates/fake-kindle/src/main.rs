@@ -7,6 +7,7 @@ use std::io::{self, BufWriter};
 use std::process::ExitCode;
 
 use clap::Parser;
+use protocol::Battery;
 use sender::RunConfig;
 
 use scenario::{Kind, Scenario};
@@ -24,11 +25,18 @@ struct Args {
     /// Exit after this many frames (default: run until the reader goes away).
     #[arg(long)]
     max_frames: Option<u64>,
+    /// Battery charge reported to the viewer, in percent.
+    #[arg(long, default_value_t = 80, value_parser = clap::value_parser!(u8).range(0..=100))]
+    battery: u8,
+    /// Report the battery as charging.
+    #[arg(long)]
+    charging: bool,
 }
 
 fn main() -> ExitCode {
     let args = Args::parse();
     let mut source = Scenario::new(args.scenario);
+    source.battery = Some(Battery { percent: args.battery, charging: args.charging });
     let cfg = RunConfig { tile: args.tile, fps: args.fps, max_frames: args.max_frames };
     let out = BufWriter::new(io::stdout().lock());
     match sender::run(&mut source, out, io::stdin(), &cfg) {

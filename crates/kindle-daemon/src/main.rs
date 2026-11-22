@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::Parser;
+use kindle_daemon::battery::{find_battery, read_battery};
 use kindle_daemon::daemon::{DaemonConfig, run_daemon};
 use kindle_daemon::device::EvdevPen;
 use kindle_daemon::fb::FbDevice;
@@ -14,6 +15,8 @@ use kindle_daemon::scheduler::SchedulerConfig;
 
 /// The client pings about once a second.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The charge moves slowly: a file read every 30 s is enough.
+const BATTERY_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Parser)]
 #[command(about = "Kindle Scribe screen sender: speaks the viewer protocol on stdout")]
@@ -30,6 +33,9 @@ struct Args {
     /// Touchscreen, watched to show page turns quickly
     #[arg(long, default_value = "/dev/input/touch")]
     touch: PathBuf,
+    /// Where the kernel lists batteries and chargers
+    #[arg(long, default_value = "/sys/class/power_supply")]
+    power_supply: PathBuf,
     /// Print the framebuffer geometry and pen ranges, then exit.
     #[arg(long)]
     probe: bool,
@@ -42,11 +48,19 @@ fn run(args: Args) -> io::Result<()> {
     if let Err(e) = pen.open_touch(&args.touch) {
         eprintln!("kindle-daemon: touch non disponibile ({e}): i cambi pagina compariranno più lentamente");
     }
+    let battery = find_battery(&args.power_supply);
     if args.probe {
         println!("geometry: {:?}", screen.geometry());
         println!("pen ranges: max_x {} max_y {}", ranges.max_x, ranges.max_y);
         println!("pen state: {:?}", pen.query_state()?);
+        println!("battery: {:?} {:?}", battery, battery.as_deref().map(read_battery));
         return Ok(());
+    }
+    if battery.is_none() {
+        eprintln!(
+            "kindle-daemon: batteria non trovata in {}: il viewer non mostrerà la carica",
+            args.power_supply.display()
+        );
     }
     let commands = sender::spawn_command_reader(io::stdin());
     // A client that vanished without closing the connection (PC suspended,
@@ -56,7 +70,14 @@ fn run(args: Args) -> io::Result<()> {
         std::process::exit(0);
     });
     let out = BufWriter::new(io::stdout().lock());
-    let cfg = DaemonConfig { tile: args.tile, sched: SchedulerConfig::default(), ranges, max_frames: args.max_frames };
+    let cfg = DaemonConfig {
+        tile: args.tile,
+        sched: SchedulerConfig::default(),
+        ranges,
+        max_frames: args.max_frames,
+        battery,
+        battery_interval: BATTERY_INTERVAL,
+    };
     run_daemon(&mut screen, &mut pen, out, &commands, &cfg)
 }
 

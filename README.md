@@ -28,7 +28,9 @@ any other, which turns the Kindle into a whiteboard.
 - **The viewer** is a native window (egui/eframe). It follows rotation
   (portrait, upside down, landscape), shows a red pointer where the pen
   hovers, reconnects by itself when the Kindle wakes from standby, and has a
-  canvas-only fullscreen mode.
+  canvas-only fullscreen mode. Next to the connection status it shows the
+  Kindle's battery charge (red at 15% or less), which the daemon reads from
+  sysfs every 30 seconds.
 
 ## What you need on the Kindle
 
@@ -106,6 +108,11 @@ Installed files:
 3. Write on the Kindle. To share it in a call, share the **Kindle Scribe**
    window. **F11** shows only the page, fullscreen; **Esc** leaves fullscreen.
 
+The right end of the menu bar shows the connection status and, while
+connected, the Kindle's battery charge. The menu bar is part of the window
+you share, so the other people in the call see them too; fullscreen hides
+it.
+
 Menus:
 - **Kindle:** Connetti / Disconnetti (connect / disconnect), Impostazioni…
   (settings);
@@ -129,13 +136,14 @@ kindle-screenshare --crop X,Y,W,H     # show only part of the screen, in Kindle 
 ./cargo.sh test                                       # unit and integration tests
 ./cargo.sh build --release -p pc-client -p fake-kindle
 ./target/release/pc-client -- ./target/release/fake-kindle --scenario writing   # or pages, rotate
+./target/release/pc-client -- ./target/release/fake-kindle --battery 12         # low battery (default 80)
 ```
 
 `fake-kindle` simulates the daemon, so the viewer and the protocol can be
 developed without a device.
 
 Layout of the code:
-- `crates/protocol`: wire format (geometry, tiles, pen, keepalive);
+- `crates/protocol`: wire format (geometry, tiles, pen, keepalive, battery);
 - `crates/sender`: framebuffer copy and tile diffing;
 - `crates/kindle-daemon`: the Kindle side;
 - `crates/pc-client`: the viewer;
