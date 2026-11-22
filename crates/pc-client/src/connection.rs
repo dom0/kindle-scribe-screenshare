@@ -271,6 +271,7 @@ fn read_loop(
     set_status(shared, Status::Connected, notify);
     let mut last_keyframe_request: Option<Instant> = None;
     let mut last_ping: Option<Instant> = None;
+    let mut ping_seq = 0u32;
     loop {
         let msg = match read_message(&mut stdout) {
             Ok(msg) => msg,
@@ -296,7 +297,8 @@ fn read_loop(
             if last_ping.is_none_or(|t| t.elapsed() >= PING_INTERVAL) {
                 last_ping = Some(Instant::now());
                 if let Some(input) = stdin.as_mut() {
-                    let _ = write_message(input, &Message::Ping).and_then(|()| input.flush());
+                    let _ = write_message(input, &Message::Ping { seq: ping_seq }).and_then(|()| input.flush());
+                    ping_seq = ping_seq.wrapping_add(1);
                 }
             }
             notify();

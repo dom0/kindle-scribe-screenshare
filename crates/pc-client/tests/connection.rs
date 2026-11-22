@@ -250,7 +250,7 @@ fn client_pings_the_daemon_while_frames_arrive() {
     let mut cursor = std::io::Cursor::new(std::fs::read(&out).unwrap());
     let mut pings = 0;
     while let Ok(m) = protocol::read_message(&mut cursor) {
-        if m == Message::Ping {
+        if matches!(m, Message::Ping { .. }) {
             pings += 1;
         }
     }

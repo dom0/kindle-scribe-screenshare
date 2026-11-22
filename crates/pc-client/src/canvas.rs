@@ -108,7 +108,12 @@ impl Canvas {
                 self.pointer = (*phase == PenPhase::Hover).then(|| Pointer { x: *x, y: *y, at: Instant::now() });
             }
             Message::Battery(battery) => self.battery = Some(*battery),
-            Message::Hello { .. } | Message::FrameEnd { .. } | Message::RequestKeyframe | Message::Ping => {}
+            Message::Hello { .. }
+            | Message::FrameEnd { .. }
+            | Message::RequestKeyframe
+            | Message::Ping { .. }
+            | Message::WantStats(_)
+            | Message::Stats(_) => {}
         }
         Ok(())
     }

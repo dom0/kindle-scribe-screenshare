@@ -466,7 +466,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         spawn_client_watchdog(&commands, Duration::from_millis(150), move || tx.send(()).unwrap());
         for _ in 0..10 {
-            write_message(&mut writer, &Message::Ping).unwrap();
+            write_message(&mut writer, &Message::Ping { seq: 0 }).unwrap();
             std::thread::sleep(Duration::from_millis(40));
         }
         assert!(rx.try_recv().is_err(), "fired while pings were arriving");
