@@ -131,7 +131,67 @@ fn config(sched: SchedulerConfig, max_frames: u64) -> DaemonConfig {
         max_frames: Some(max_frames),
         battery: None,
         battery_interval: Duration::from_secs(30),
+        proc_root: "/nonexistent/proc".into(),
+        sys_root: "/nonexistent/sys".into(),
+        stats_interval: Duration::from_secs(1),
     }
+}
+
+fn stats_of(msgs: &[Message]) -> Vec<protocol::Stats> {
+    msgs.iter()
+        .filter_map(|m| match m {
+            Message::Stats(s) => Some(*s),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Commands from a client whose HUD is on and that pinged with `seq`.
+fn hud_commands(seq: u32) -> Commands {
+    let commands = commands(false);
+    commands.want_stats.store(true, std::sync::atomic::Ordering::SeqCst);
+    *commands.last_ping.lock().unwrap() = Some((seq, Instant::now()));
+    commands
+}
+
+#[test]
+fn no_stats_unless_wanted() {
+    let mut out = Vec::new();
+    let cfg = DaemonConfig { stats_interval: Duration::ZERO, ..config(fast_full(), 5) };
+    run_daemon(&mut FakeScreen::new(white_buffer()), &mut FakePen::silent(), &mut out, &commands(false), &cfg).unwrap();
+    assert!(stats_of(&decode(&out)).is_empty());
+}
+
+#[test]
+fn stats_when_wanted_with_echo_and_copy_times() {
+    let mut out = Vec::new();
+    let cfg = DaemonConfig { stats_interval: Duration::ZERO, ..config(fast_full(), 4) };
+    run_daemon(&mut FakeScreen::new(white_buffer()), &mut FakePen::silent(), &mut out, &hud_commands(9), &cfg).unwrap();
+    let stats = stats_of(&decode(&out));
+    assert!(!stats.is_empty(), "no stats");
+    assert_eq!(stats[0].ping_echo.map(|e| e.seq), Some(9));
+    assert!(stats.iter().any(|s| s.copy_full_us.is_some()), "{stats:?}");
+}
+
+#[test]
+fn ink_latency_measured_for_a_stroke() {
+    let buf = white_buffer();
+    let ink = Arc::clone(&buf);
+    // A stroke at screen (500, 600): pen down there, and the Kindle inks it.
+    let draw: Action = Box::new(move || {
+        let mut b = ink.lock().unwrap();
+        for y in 600..608 {
+            b[y * 1872 + 500..y * 1872 + 508].fill(0);
+        }
+    });
+    let mut stroke = vec![InputEvent { kind: 1, code: 330, value: 1 }];
+    stroke.extend(pen_near_at(4200, 5040));
+    let mut pen = FakePen { drains: 0, touches: Vec::new(), script: vec![(2, stroke, Some(draw))] };
+    let mut out = Vec::new();
+    let cfg = DaemonConfig { stats_interval: Duration::ZERO, ..config(SchedulerConfig::default(), 8) };
+    run_daemon(&mut FakeScreen::new(buf), &mut pen, &mut out, &hud_commands(1), &cfg).unwrap();
+    let stats = stats_of(&decode(&out));
+    assert!(stats.iter().any(|s| s.ink_latency_ms.is_some()), "{stats:?}");
 }
 
 /// A battery directory with `capacity` 80, read at every tick.

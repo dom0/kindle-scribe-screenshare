@@ -6,14 +6,15 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use protocol::{PenPhase, Rotation};
-use sender::{Commands, Frame, Rect, Region, Session, align_to_tiles};
+use protocol::{PenPhase, Rotation, Stats};
+use sender::{Commands, Frame, Rect, Region, Session, align_to_tiles, take_ping_echo};
 
 use crate::battery::read_battery;
 use crate::fb::FbGeometry;
 use crate::mapping::{PenRanges, pen_to_screen, raw_box_to_rect};
 use crate::pen::PenTracker;
 use crate::scheduler::{Plan, Scheduler, SchedulerConfig};
+use crate::sysstats::SysStats;
 
 pub trait Screen {
     /// Re-reads the geometry and remaps memory if needed.
@@ -48,6 +49,34 @@ pub struct DaemonConfig {
     pub battery: Option<PathBuf>,
     /// How often the battery is read again.
     pub battery_interval: Duration,
+    /// Where `/proc` and `/sys` are (tests point them at fake trees).
+    pub proc_root: PathBuf,
+    pub sys_root: PathBuf,
+    /// Least time between two `Stats` while the client wants them.
+    pub stats_interval: Duration,
+}
+
+/// Measurements of the loop itself, for the next `Stats`.
+#[derive(Default)]
+struct LoopTimes {
+    copy_window_us: Option<u32>,
+    copy_full_us: Option<u32>,
+    /// First pen movement on the screen whose ink no scan has found yet.
+    ink_since: Option<Instant>,
+    ink_total: Duration,
+    ink_count: u32,
+}
+
+impl LoopTimes {
+    fn ink_average_ms(&mut self) -> Option<u16> {
+        let average = (self.ink_count > 0).then(|| self.ink_total / self.ink_count);
+        (self.ink_total, self.ink_count) = (Duration::ZERO, 0);
+        average.map(|d| u16::try_from(d.as_millis()).unwrap_or(u16::MAX))
+    }
+}
+
+fn micros(d: Duration) -> Option<u32> {
+    Some(u32::try_from(d.as_micros()).unwrap_or(u32::MAX))
 }
 
 /// Runs until `max_frames` sends, until the client closes stdin
@@ -69,6 +98,10 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
     let mut last_phase = PenPhase::Far;
     let mut last_probe: Option<u64> = None;
     let mut last_battery_read: Option<Instant> = None;
+    let mut sys = SysStats::new(cfg.proc_root.clone(), cfg.sys_root.clone(), cfg.battery.clone());
+    let mut stats_wanted = false;
+    let mut last_stats: Option<Instant> = None;
+    let mut times = LoopTimes::default();
     let mut frames = 0u64;
     while cfg.max_frames.is_none_or(|max| frames < max) {
         if commands.closed.load(Ordering::SeqCst) {
@@ -130,6 +163,31 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
                 session.set_battery(battery);
             }
         }
+        // Ink delay: from the first pen movement on the screen to the
+        // first send that carries tiles.
+        if pen_rect.is_some() && tracker.state().touching && times.ink_since.is_none() {
+            times.ink_since = Some(now);
+        }
+        // Nothing is read or measured for the HUD until the client asks.
+        let wanted = commands.want_stats.load(Ordering::SeqCst);
+        if wanted && !stats_wanted {
+            // Fresh CPU deltas and ink averages, not ones spanning the
+            // time the HUD was off.
+            sys = SysStats::new(cfg.proc_root.clone(), cfg.sys_root.clone(), cfg.battery.clone());
+            times = LoopTimes { ink_since: times.ink_since, ..LoopTimes::default() };
+            last_stats = None;
+        }
+        stats_wanted = wanted;
+        if wanted && last_stats.is_none_or(|t| now.saturating_duration_since(t) >= cfg.stats_interval) {
+            last_stats = Some(now);
+            session.set_stats(Stats {
+                copy_window_us: times.copy_window_us,
+                copy_full_us: times.copy_full_us,
+                ink_latency_ms: times.ink_average_ms(),
+                ping_echo: take_ping_echo(commands, now),
+                ..sys.sample()
+            });
+        }
         let plan = scheduler.plan(now, tracker.state().near, pen_rect, need_full, geo.width, geo.height);
         let sent = match plan {
             Plan::Full => {
@@ -138,13 +196,17 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
                     frame = Frame::new(fresh.width, fresh.height, fresh.stride, 255);
                 }
                 geo = fresh;
+                let started = Instant::now();
                 screen.copy_into(&mut frame, Rect::full(geo.width, geo.height));
+                times.copy_full_us = micros(started.elapsed());
                 session.send(&frame, Rotation::R0, Region::Full, &mut out)?;
                 true
             }
             Plan::Window(rect) => {
                 let aligned = align_to_tiles(rect, cfg.tile, geo.width, geo.height);
+                let started = Instant::now();
                 screen.copy_into(&mut frame, aligned);
+                times.copy_window_us = micros(started.elapsed());
                 session.send(&frame, Rotation::R0, Region::Rect(aligned), &mut out)?;
                 true
             }
@@ -161,10 +223,16 @@ pub fn run_daemon<S: Screen, P: PenInput, W: Write>(
                 true
             }
         };
+        let after = Instant::now();
         if sent {
             frames += 1;
+            if session.last_sent_tiles() > 0
+                && let Some(since) = times.ink_since.take()
+            {
+                times.ink_total += after.saturating_duration_since(since);
+                times.ink_count += 1;
+            }
         }
-        let after = Instant::now();
         was_active = scheduler.is_active(after);
         next_tick = scheduler.next_deadline(after);
     }
