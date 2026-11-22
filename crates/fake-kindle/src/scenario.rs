@@ -1,7 +1,7 @@
 //! Simulated Kindle Scribe screens. Scenario time advances 1/30 s per
 //! captured frame, independent of the pacing, so runs are deterministic.
 
-use protocol::{PenPhase, Rotation};
+use protocol::{Battery, PenPhase, Rotation};
 use sender::{Frame, FrameSource};
 
 // Same geometry as the device (report §4).
@@ -53,6 +53,8 @@ pub struct Scenario {
     last_pen: Option<(f64, f64, usize)>,
     /// Pen reported with the frame (laser pointer).
     pointer: Option<(u16, u16, PenPhase)>,
+    /// Battery reported to the viewer (fixed, set from the command line).
+    pub battery: Option<Battery>,
 }
 
 impl Scenario {
@@ -65,6 +67,7 @@ impl Scenario {
             page_start: 0.0,
             last_pen: None,
             pointer: None,
+            battery: None,
         }
     }
 
@@ -152,6 +155,10 @@ impl FrameSource for Scenario {
 
     fn pointer(&self) -> Option<(u16, u16, PenPhase)> {
         self.pointer
+    }
+
+    fn battery(&self) -> Option<Battery> {
+        self.battery
     }
 
     /// Rotation of the frame that the next `capture` returns.

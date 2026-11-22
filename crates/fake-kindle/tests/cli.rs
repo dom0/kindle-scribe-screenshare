@@ -2,7 +2,7 @@ use std::io::{Cursor, Read};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use protocol::{Message, PenPhase, ProtocolError, Rotation, read_message};
+use protocol::{Battery, Message, PenPhase, ProtocolError, Rotation, read_message};
 
 const BIN: &str = env!("CARGO_BIN_EXE_fake-kindle");
 
@@ -67,6 +67,14 @@ fn writing_changes_some_tiles() {
     assert_eq!(counts.len(), 60);
     assert!(counts[1..].iter().sum::<usize>() >= 1, "no tile changed after the keyframe");
     assert!(counts[1..].iter().all(|&c| c < 50), "a frame changed too many tiles: {counts:?}");
+}
+
+#[test]
+fn reports_battery() {
+    let (msgs, status) = run_to_end(&["--max-frames", "2", "--fps", "1000", "--battery", "42", "--charging"]);
+    assert!(status.success());
+    let batteries: Vec<&Message> = msgs.iter().filter(|m| matches!(m, Message::Battery(_))).collect();
+    assert_eq!(batteries, vec![&Message::Battery(Battery { percent: 42, charging: true })]);
 }
 
 #[test]
