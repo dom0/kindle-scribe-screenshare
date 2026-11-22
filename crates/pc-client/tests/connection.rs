@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use pc_client::canvas::Canvas;
 use pc_client::connection::{Shared, Status, Timeouts, spawn, spawn_with};
-use protocol::{Message, Rotation, Tile, write_message};
+use protocol::{Battery, Message, Rotation, Tile, write_message};
 
 fn fixture(name: &str, msgs: &[Message], trailing: &[u8]) -> PathBuf {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -127,6 +127,30 @@ fn reconnects_after_disconnect() {
         assert!(Instant::now() < deadline, "only {runs} run(s) within 3 s");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn battery_is_cleared_on_new_session() {
+    let mut with_battery = first_frame();
+    with_battery.insert(3, Message::Battery(Battery { percent: 80, charging: false }));
+    let first = fixture("battery-first.bin", &with_battery, &[]);
+    let later = fixture("battery-later.bin", &first_frame(), &[]);
+    let counter = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("battery-count.txt");
+    let _ = std::fs::remove_file(&counter);
+    // The first run reports a battery; the next ones (a daemon without one) do not.
+    let script = format!(
+        "echo x >> '{c}'; if [ $(wc -l < '{c}') -eq 1 ]; then cat '{}'; else cat '{}'; fi",
+        first.display(),
+        later.display(),
+        c = counter.display()
+    );
+    let state = shared();
+    let _conn = spawn(sh(script), Arc::clone(&state), Box::new(|| {}));
+    assert!(wait_for(&state, Duration::from_secs(3), |s| s.canvas.battery.is_some_and(|b| b.percent == 80)));
+    assert!(wait_for(&state, Duration::from_secs(3), |s| {
+        let runs = std::fs::read_to_string(&counter).map(|t| t.lines().count()).unwrap_or(0);
+        runs >= 2 && s.canvas.width == 128 && s.canvas.battery.is_none()
+    }));
 }
 
 #[test]

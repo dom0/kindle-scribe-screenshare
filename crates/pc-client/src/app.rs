@@ -16,7 +16,7 @@ use crate::canvas::{Canvas, DirtyRect, Pointer};
 use crate::config;
 use crate::connection::{self, Connection, Shared, Status};
 use crate::layout::{Crop, place, source_to_window};
-use crate::menu::status_badge;
+use crate::menu::{battery_badge, paint_battery, status_badge};
 use crate::settings::{FormAction, SettingsForm, SettingsWindow, settings_viewport_id, show_settings};
 use crate::target::{Source, Startup, startup};
 
@@ -269,7 +269,7 @@ impl ViewerApp {
         }
     }
 
-    fn menu_bar(&mut self, ui: &mut egui::Ui, status: &Status) {
+    fn menu_bar(&mut self, ui: &mut egui::Ui, status: &Status, battery: Option<protocol::Battery>) {
         let enabled = self.settings.is_none();
         let connected = self.connection.is_some() && !self.manual_disconnect;
         egui::Panel::top("menu_bar").show(ui, |ui| {
@@ -304,6 +304,14 @@ impl ViewerApp {
                     });
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Right to left: the battery ends up right of the status.
+                    if let Some(badge) = battery_badge(status, self.manual_disconnect, battery) {
+                        let color = badge.color.unwrap_or_else(|| ui.visuals().text_color());
+                        ui.label(egui::RichText::new(badge.text).color(color));
+                        let (icon, _) = ui.allocate_exact_size(egui::vec2(20.0, 10.0), egui::Sense::hover());
+                        paint_battery(ui.painter(), icon, badge.percent, color);
+                        ui.add_space(4.0);
+                    }
                     let (text, color) = status_badge(status, self.manual_disconnect);
                     ui.label(text);
                     let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
@@ -340,10 +348,11 @@ impl ViewerApp {
     }
 
     /// Copies changed pixels out under the lock; converts them after.
-    fn take_upload(&self) -> (Upload, [usize; 2], protocol::Rotation, Status, Option<Pointer>) {
+    fn take_upload(&self) -> (Upload, [usize; 2], protocol::Rotation, Status, Option<Pointer>, Option<protocol::Battery>) {
         let mut shared = self.shared.lock().unwrap();
         let status = shared.status.clone();
         let pointer = shared.canvas.pointer;
+        let battery = shared.canvas.battery;
         let canvas = &mut shared.canvas;
         let size = [canvas.width, canvas.height];
         let dirty = canvas.take_dirty();
@@ -355,7 +364,7 @@ impl ViewerApp {
         } else {
             Upload::Nothing
         };
-        (upload, size, canvas.rotation, status, pointer)
+        (upload, size, canvas.rotation, status, pointer, battery)
     }
 
     fn draw_overlay(&self, ui: &egui::Ui, area: egui::Rect, status: &Status) {
@@ -394,7 +403,7 @@ impl eframe::App for ViewerApp {
         } else if fullscreen && ctx.input(|i| i.key_pressed(Key::Escape)) {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
-        let (upload, size, rotation, status, pointer) = self.take_upload();
+        let (upload, size, rotation, status, pointer, battery) = self.take_upload();
         match upload {
             Upload::Full { size, gray, generation } => {
                 let image = ColorImage::from_gray(size, &gray);
@@ -412,7 +421,7 @@ impl eframe::App for ViewerApp {
 
         // Full screen shows the canvas alone: no menu bar.
         if !fullscreen {
-            self.menu_bar(ui, &status);
+            self.menu_bar(ui, &status, battery);
         }
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0.0, BACKGROUND);

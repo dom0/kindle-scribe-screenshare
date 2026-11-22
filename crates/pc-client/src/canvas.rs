@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use protocol::{Message, PenPhase, Rotation};
+use protocol::{Battery, Message, PenPhase, Rotation};
 
 /// Region of the canvas changed since the UI last uploaded it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +49,8 @@ pub struct Canvas {
     pub generation: u64,
     /// Laser pointer: set while the pen hovers, cleared when it touches or leaves.
     pub pointer: Option<Pointer>,
+    /// Last battery reading of this session (cleared on reconnect).
+    pub battery: Option<Battery>,
     has_geometry: bool,
     dirty: Option<DirtyRect>,
 }
@@ -62,6 +64,7 @@ impl Canvas {
             pixels: Vec::new(),
             generation: 0,
             pointer: None,
+            battery: None,
             has_geometry: false,
             dirty: None,
         }
@@ -104,11 +107,8 @@ impl Canvas {
             Message::Pen { x, y, phase } => {
                 self.pointer = (*phase == PenPhase::Hover).then(|| Pointer { x: *x, y: *y, at: Instant::now() });
             }
-            Message::Hello { .. }
-            | Message::FrameEnd { .. }
-            | Message::RequestKeyframe
-            | Message::Ping
-            | Message::Battery(_) => {}
+            Message::Battery(battery) => self.battery = Some(*battery),
+            Message::Hello { .. } | Message::FrameEnd { .. } | Message::RequestKeyframe | Message::Ping => {}
         }
         Ok(())
     }
@@ -200,6 +200,15 @@ mod tests {
         canvas.apply(&Message::Pen { x: 12, y: 22, phase: PenPhase::Hover }).unwrap();
         canvas.apply(&Message::Pen { x: 12, y: 22, phase: PenPhase::Far }).unwrap();
         assert_eq!(canvas.pointer, None);
+    }
+
+    #[test]
+    fn battery_message_sets_battery() {
+        let mut canvas = canvas_128x64();
+        assert_eq!(canvas.battery, None);
+        let battery = protocol::Battery { percent: 42, charging: true };
+        canvas.apply(&Message::Battery(battery)).unwrap();
+        assert_eq!(canvas.battery, Some(battery));
     }
 
     #[test]

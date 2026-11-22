@@ -261,8 +261,13 @@ fn read_loop(
     }
     activity.touch();
     activity.hello.store(true, Ordering::SeqCst);
-    // Connected: an error from an earlier attempt is history now.
-    shared.lock().unwrap().last_error = None;
+    {
+        // Connected: an error from an earlier attempt is history now, and
+        // so is its battery (this daemon may not find one).
+        let mut shared = shared.lock().unwrap();
+        shared.last_error = None;
+        shared.canvas.battery = None;
+    }
     set_status(shared, Status::Connected, notify);
     let mut last_keyframe_request: Option<Instant> = None;
     let mut last_ping: Option<Instant> = None;
