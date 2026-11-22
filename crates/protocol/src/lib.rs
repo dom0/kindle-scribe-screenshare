@@ -8,7 +8,8 @@ use std::fmt;
 use std::io::{self, Read, Write};
 
 /// 2: adds `Pen` (laser pointer). 3: adds `Ping` (client keepalive).
-pub const VERSION: u16 = 3;
+/// 4: adds `Battery`.
+pub const VERSION: u16 = 4;
 pub const MAX_MESSAGE_LEN: u32 = 16 * 1024 * 1024;
 
 const TYPE_HELLO: u8 = 0x01;
@@ -16,6 +17,7 @@ const TYPE_GEOMETRY: u8 = 0x02;
 const TYPE_TILE: u8 = 0x03;
 const TYPE_FRAME_END: u8 = 0x04;
 const TYPE_PEN: u8 = 0x05;
+const TYPE_BATTERY: u8 = 0x06;
 const TYPE_REQUEST_KEYFRAME: u8 = 0x10;
 const TYPE_PING: u8 = 0x11;
 
@@ -70,6 +72,15 @@ impl PenPhase {
     }
 }
 
+/// Charge of the Kindle's battery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Battery {
+    /// 0–100.
+    pub percent: u8,
+    /// On external power (charging or already full).
+    pub charging: bool,
+}
+
 /// A rectangle of the screen; `pixels` holds `w * h` grey bytes, row by row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tile {
@@ -91,6 +102,8 @@ pub enum Message {
     Pen { x: u16, y: u16, phase: PenPhase },
     /// Client → daemon: "still here"; a daemon that hears nothing quits.
     Ping,
+    /// Battery charge, sent after `Hello` and whenever it changes.
+    Battery(Battery),
 }
 
 #[derive(Debug)]
@@ -176,6 +189,14 @@ pub fn write_message<W: Write>(w: &mut W, msg: &Message) -> io::Result<()> {
             body.push(phase.as_u8());
             TYPE_PEN
         }
+        Message::Battery(Battery { percent, charging }) => {
+            if *percent > 100 {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "battery percent above 100"));
+            }
+            body.push(*percent);
+            body.push(u8::from(*charging));
+            TYPE_BATTERY
+        }
     };
     let len = u32::try_from(body.len() + 1)
         .ok()
@@ -248,6 +269,18 @@ pub fn read_message<R: Read>(r: &mut R) -> Result<Message, ProtocolError> {
             y: body.u16()?,
             phase: PenPhase::from_u8(body.u8()?).ok_or(ProtocolError::Malformed("pen phase out of range"))?,
         },
+        TYPE_BATTERY => {
+            let percent = body.u8()?;
+            if percent > 100 {
+                return Err(ProtocolError::Malformed("battery percent above 100"));
+            }
+            let charging = match body.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(ProtocolError::Malformed("battery charging flag not 0 or 1")),
+            };
+            Message::Battery(Battery { percent, charging })
+        }
         other => return Err(ProtocolError::UnknownType(other)),
     };
     if !body.0.is_empty() {
@@ -325,6 +358,8 @@ mod tests {
             Message::Pen { x: 0, y: 0, phase: PenPhase::Far },
             Message::Pen { x: 2479, y: 1859, phase: PenPhase::Touching },
             Message::Ping,
+            Message::Battery(Battery { percent: 80, charging: false }),
+            Message::Battery(Battery { percent: 100, charging: true }),
         ];
         for msg in msgs {
             assert_eq!(decode(&encode(&msg)).unwrap(), msg);
@@ -390,6 +425,18 @@ mod tests {
     #[test]
     fn bad_pen_phase_rejected() {
         let bytes = [6, 0, 0, 0, 0x05, 0xF4, 0x01, 0x58, 0x02, 9];
+        assert!(matches!(decode(&bytes), Err(ProtocolError::Malformed(_))));
+    }
+
+    #[test]
+    fn battery_percent_above_100_rejected() {
+        let bytes = [3, 0, 0, 0, 0x06, 101, 0];
+        assert!(matches!(decode(&bytes), Err(ProtocolError::Malformed(_))));
+    }
+
+    #[test]
+    fn battery_bad_charging_flag_rejected() {
+        let bytes = [3, 0, 0, 0, 0x06, 50, 2];
         assert!(matches!(decode(&bytes), Err(ProtocolError::Malformed(_))));
     }
 
