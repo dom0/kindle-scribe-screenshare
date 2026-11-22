@@ -15,7 +15,7 @@ use eframe::egui::{
 use crate::canvas::{Canvas, DirtyRect, Pointer};
 use crate::config;
 use crate::connection::{self, Connection, Shared, Status};
-use crate::hud::Hud;
+use crate::hud::{Hud, draw_hud, hud_lines};
 use crate::layout::{Crop, place, source_to_window};
 use crate::menu::{battery_badge, paint_battery, status_badge};
 use crate::settings::{FormAction, SettingsForm, SettingsWindow, settings_viewport_id, show_settings};
@@ -368,6 +368,21 @@ impl ViewerApp {
         (upload, size, canvas.rotation, status, pointer, battery)
     }
 
+    /// The F12 HUD, greyed while not connected.
+    fn draw_hud(&self, ui: &egui::Ui, area: egui::Rect, status: &Status) {
+        let view = {
+            let shared = self.shared.lock().unwrap();
+            let hud = &shared.hud;
+            hud.visible.then(|| (hud_lines(hud, shared.canvas.battery, Instant::now()), hud.history.clone()))
+        };
+        if let Some((lines, history)) = view {
+            let dim = !matches!(status, Status::Connected) || self.manual_disconnect;
+            draw_hud(ui.painter(), area, &lines, &history, dim);
+            // The session line counts minutes even when nothing arrives.
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
     fn draw_overlay(&self, ui: &egui::Ui, area: egui::Rect, status: &Status) {
         if self.manual_disconnect {
             return;
@@ -403,6 +418,10 @@ impl eframe::App for ViewerApp {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!fullscreen));
         } else if fullscreen && ctx.input(|i| i.key_pressed(Key::Escape)) {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+        }
+        if ctx.input(|i| i.key_pressed(Key::F12)) {
+            let hud = &mut self.shared.lock().unwrap().hud;
+            hud.visible = !hud.visible;
         }
         let (upload, size, rotation, status, pointer, battery) = self.take_upload();
         match upload {
@@ -443,6 +462,7 @@ impl eframe::App for ViewerApp {
             // Repaint soon so a pointer that stops updating disappears.
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
+        self.draw_hud(ui, area, &status);
         self.draw_overlay(ui, area, &status);
         if matches!(status, Status::Disconnected { .. }) && !self.manual_disconnect {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
