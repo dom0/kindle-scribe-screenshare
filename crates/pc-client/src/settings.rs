@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{self, Color32, ViewportBuilder, ViewportId};
+use eframe::egui::{self, ViewportBuilder, ViewportId};
 
 use crate::config::{Config, DEFAULT_PORT, FieldErrors, validate};
 use crate::keys::public_key;
@@ -156,7 +156,7 @@ fn form_fields(ui: &mut egui::Ui, form: &mut SettingsForm, home: Option<&Path>) 
         ui.end_row();
         if let Some(e) = &form.errors.host {
             ui.label("");
-            ui.colored_label(Color32::LIGHT_RED, e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
             ui.end_row();
         }
         ui.label("Porta");
@@ -164,7 +164,7 @@ fn form_fields(ui: &mut egui::Ui, form: &mut SettingsForm, home: Option<&Path>) 
         ui.end_row();
         if let Some(e) = &form.errors.port {
             ui.label("");
-            ui.colored_label(Color32::LIGHT_RED, e);
+            ui.colored_label(ui.visuals().error_fg_color, e);
             ui.end_row();
         }
         ui.label("Chiave privata");
@@ -191,7 +191,7 @@ fn form_fields(ui: &mut egui::Ui, form: &mut SettingsForm, home: Option<&Path>) 
     if let Some(error) = &form.last_error {
         ui.add_space(8.0);
         ui.label("Ultimo errore");
-        ui.label(egui::RichText::new(error).monospace().color(Color32::LIGHT_RED));
+        ui.label(egui::RichText::new(error).monospace().color(ui.visuals().error_fg_color));
     }
 }
 
@@ -212,6 +212,41 @@ pub(crate) mod tests {
         assert_eq!(form.submit(None), None);
         assert!(form.errors.host.is_some() && form.errors.port.is_some());
         assert_eq!(form.port, "abc");
+    }
+
+    /// The colours of the text shapes drawn whose words contain `words`.
+    fn colours_of(shapes: &[egui::epaint::ClippedShape], words: &str) -> Vec<egui::Color32> {
+        shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(words) => Some(t),
+                _ => None,
+            })
+            .flat_map(|t| t.galley.job.sections.iter().map(|section| section.format.color))
+            .collect()
+    }
+
+    #[test]
+    fn errors_are_in_the_theme_red() {
+        // Light theme: a fixed light red would be unreadable on the light grey.
+        let theme = crate::theme::Theme::fallback(false);
+        let ctx = egui::Context::default();
+        theme.apply(&ctx, None);
+        let mut form = SettingsForm::from_config(None);
+        form.port = "abc".into();
+        assert_eq!(form.submit(None), None);
+        form.last_error = Some("ssh: Connection timed out".into());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 600.0));
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            settings_contents(ui, &mut form, None);
+        });
+        output.textures_delta.clear();
+        let port_error = form.errors.port.clone().unwrap();
+        for words in [port_error.as_str(), "ssh: Connection timed out"] {
+            let colours = colours_of(&output.shapes, words);
+            assert!(!colours.is_empty(), "{words:?} not drawn");
+            assert!(colours.iter().all(|&c| c == theme.destructive), "{words:?} in {colours:?}");
+        }
     }
 
     #[test]
