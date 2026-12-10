@@ -126,6 +126,9 @@ impl AppSetup {
     }
 }
 
+/// The Info window's size: room for its lines in the desktop's font, which may be taller than egui's.
+pub const INFO_SIZE: [f32; 2] = [400.0, 260.0];
+
 /// The Info window's viewport.
 pub fn info_viewport_id() -> ViewportId {
     ViewportId::from_hash_of("info")
@@ -135,7 +138,7 @@ pub fn info_viewport_id() -> ViewportId {
 /// `closed` for the main window's next frame.
 pub fn show_info(ctx: &egui::Context, closed: &Arc<AtomicBool>, config_file: PathBuf) {
     let closed = Arc::clone(closed);
-    let builder = ViewportBuilder::default().with_title("Informazioni").with_inner_size([400.0, 220.0]);
+    let builder = ViewportBuilder::default().with_title("Informazioni").with_inner_size(INFO_SIZE);
     ctx.show_viewport_deferred(info_viewport_id(), builder, move |ui, _| {
         let (close, _) = info_contents(ui, &config_file);
         if close || ui.ctx().input(|i| i.viewport().close_requested()) {
@@ -571,6 +574,33 @@ mod tests {
         assert_eq!(visible_pointer(fresh, &Status::Connected, now + Duration::from_millis(600)), None);
         assert_eq!(visible_pointer(fresh, &Status::Connecting, now), None);
         assert_eq!(visible_pointer(None, &Status::Connected, now), None);
+    }
+
+    #[test]
+    fn info_fits_with_the_desktop_fonts() {
+        // The last line stays above the Chiudi bar with COSMIC's usual fonts, where the system has them.
+        for font in [None, Some("Open Sans"), Some("Noto Sans"), Some("DejaVu Sans"), Some("sans-serif")] {
+            let theme = crate::theme::Theme { font: font.map(String::from), ..crate::theme::Theme::fallback(true) };
+            let ctx = egui::Context::default();
+            theme.apply(&ctx, None);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::from(INFO_SIZE));
+            let file = Path::new("/home/utente/.config/kindle-screenshare/config.toml");
+            let (mut button, mut last) = (egui::Rect::NOTHING, None);
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| button = info_contents(ui, file).1);
+                output.textures_delta.clear();
+                last = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Impostazioni:") => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                });
+            }
+            let last = last.expect("last line not drawn");
+            // The bar holding Chiudi starts 8 points above the button.
+            assert!(last.bottom() <= button.top() - 8.0, "{font:?}: last line {last:?}, button {button:?}");
+        }
     }
 
     #[test]
