@@ -18,7 +18,7 @@ use crate::desktop::Current;
 use crate::connection::{self, Connection, Shared, Status};
 use crate::hud::{Hud, draw_hud, hud_lines};
 use crate::layout::{Crop, place, source_to_window};
-use crate::menu::{battery_badge, paint_battery, status_badge};
+use crate::menu::{Bar, BarAction, bar, battery_badge, status_badge};
 use crate::settings::{FormAction, SettingsForm, SettingsWindow, settings_viewport_id, show_settings};
 use crate::target::{Source, Startup, startup};
 
@@ -37,7 +37,7 @@ pub fn visible_pointer(pointer: Option<Pointer>, status: &Status, now: Instant) 
     (now.saturating_duration_since(p.at) <= POINTER_TTL).then_some((p.x, p.y))
 }
 
-/// Shows or hides the HUD (F12 and Vista → HUD diagnostico).
+/// Shows or hides the HUD (F12 and the bar's HUD button).
 pub fn toggle_hud(shared: &Mutex<Shared>) {
     let hud = &mut shared.lock().unwrap().hud;
     hud.visible = !hud.visible;
@@ -166,9 +166,9 @@ pub fn info_contents(ui: &mut egui::Ui, config_file: &Path) -> (bool, egui::Rect
 /// Canvas notice while the settings are missing or broken.
 pub fn settings_notice(invalid: bool) -> &'static str {
     if invalid {
-        "impostazioni non valide: correggile in Kindle → Impostazioni"
+        "impostazioni non valide: correggile nelle Impostazioni, dal menu in alto a destra"
     } else {
-        "nessun Kindle configurato: apri Kindle → Impostazioni"
+        "nessun Kindle configurato: apri le Impostazioni dal menu in alto a destra"
     }
 }
 
@@ -291,61 +291,25 @@ impl ViewerApp {
         }
     }
 
-    fn menu_bar(&mut self, ui: &mut egui::Ui, status: &Status, battery: Option<protocol::Battery>) {
-        let enabled = self.settings.is_none();
-        let connected = self.connection.is_some() && !self.manual_disconnect;
-        egui::Panel::top("menu_bar").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.add_enabled_ui(enabled, |ui| {
-                    ui.menu_button("Kindle", |ui| {
-                        if connected {
-                            if ui.button("Disconnetti").clicked() {
-                                self.disconnect();
-                                ui.close();
-                            }
-                        } else if ui.button("Connetti").clicked() {
-                            self.connect();
-                            ui.close();
-                        }
-                        if ui.button("Impostazioni…").clicked() {
-                            self.open_settings(None);
-                            ui.close();
-                        }
-                    });
-                    ui.menu_button("Vista", |ui| {
-                        if ui.button("Schermo intero").clicked() {
-                            ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(true));
-                            ui.close();
-                        }
-                        let mut hud = self.shared.lock().unwrap().hud.visible;
-                        if ui.checkbox(&mut hud, "HUD diagnostico (F12)").clicked() {
-                            toggle_hud(&self.shared);
-                            ui.close();
-                        }
-                    });
-                    ui.menu_button("Aiuto", |ui| {
-                        if ui.button("Informazioni").clicked() {
-                            self.info = Some(Arc::new(AtomicBool::new(false)));
-                            ui.close();
-                        }
-                    });
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Right to left: the battery ends up right of the status.
-                    if let Some(badge) = battery_badge(status, self.manual_disconnect, battery) {
-                        let color = badge.color.unwrap_or_else(|| ui.visuals().text_color());
-                        ui.label(egui::RichText::new(badge.text).color(color));
-                        let (icon, _) = ui.allocate_exact_size(egui::vec2(20.0, 10.0), egui::Sense::hover());
-                        paint_battery(ui.painter(), icon, badge.percent, color);
-                        ui.add_space(4.0);
-                    }
-                    let (text, color) = status_badge(status, self.manual_disconnect);
-                    ui.label(text);
-                    let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 5.0, color);
-                });
-            });
-        });
+    /// The bar at the top, and what its buttons do.
+    fn top_bar(&mut self, ui: &mut egui::Ui, status: &Status, battery: Option<protocol::Battery>) {
+        let shown = Bar {
+            connected: self.connection.is_some() && !self.manual_disconnect,
+            hud: self.shared.lock().unwrap().hud.visible,
+            enabled: self.settings.is_none(),
+            status: status_badge(status, self.manual_disconnect),
+            battery: battery_badge(status, self.manual_disconnect, battery),
+        };
+        let (pressed, _) = bar(ui, &self.look.look.theme, &self.look.look.icons, &shown);
+        match pressed {
+            Some(BarAction::Connect) => self.connect(),
+            Some(BarAction::Disconnect) => self.disconnect(),
+            Some(BarAction::Fullscreen) => ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(true)),
+            Some(BarAction::Hud) => toggle_hud(&self.shared),
+            Some(BarAction::Settings) => self.open_settings(None),
+            Some(BarAction::Info) => self.info = Some(Arc::new(AtomicBool::new(false))),
+            None => {}
+        }
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
@@ -468,9 +432,9 @@ impl eframe::App for ViewerApp {
             Upload::Nothing => {}
         }
 
-        // Full screen shows the canvas alone: no menu bar.
+        // Full screen shows the canvas alone: no bar.
         if !fullscreen {
-            self.menu_bar(ui, &status, battery);
+            self.top_bar(ui, &status, battery);
         }
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0.0, self.look.look.theme.container);
@@ -596,8 +560,11 @@ mod tests {
 
     #[test]
     fn invalid_config_has_its_own_notice() {
-        assert_eq!(settings_notice(false), "nessun Kindle configurato: apri Kindle → Impostazioni");
-        assert_eq!(settings_notice(true), "impostazioni non valide: correggile in Kindle → Impostazioni");
+        assert_eq!(settings_notice(false), "nessun Kindle configurato: apri le Impostazioni dal menu in alto a destra");
+        assert_eq!(
+            settings_notice(true),
+            "impostazioni non valide: correggile nelle Impostazioni, dal menu in alto a destra"
+        );
     }
 
     #[test]

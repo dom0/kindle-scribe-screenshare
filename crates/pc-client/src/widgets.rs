@@ -98,6 +98,33 @@ pub fn toggle_button(
     .on_disabled_hover_text(hover)
 }
 
+/// A square button with `icon` (or `label`) that opens a menu of `content` below it; `hover` says what is in it.
+#[allow(clippy::too_many_arguments)]
+pub fn menu_button(
+    ui: &mut Ui,
+    theme: &Theme,
+    icons: &Icons,
+    icon: Icon,
+    label: &str,
+    hover: &str,
+    enabled: bool,
+    content: impl FnOnce(&mut Ui),
+) -> Response {
+    let states = theme.icon_button;
+    ui.add_enabled_ui(enabled, |ui| {
+        with_states(ui, states, |ui| {
+            let button = match icons.image(icon, states.on, ICON) {
+                Some(image) => egui::Button::image(image).min_size(vec2(HEIGHT, HEIGHT)),
+                None => egui::Button::new(RichText::new(label).color(states.on)).min_size(vec2(0.0, HEIGHT)),
+            };
+            egui::containers::menu::MenuButton::from_button(button).ui(ui, content).0
+        })
+    })
+    .inner
+    .on_hover_text(hover)
+    .on_disabled_hover_text(hover)
+}
+
 /// A short upright line between groups of buttons.
 pub fn separator(ui: &mut Ui, theme: &Theme) {
     let (rect, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
