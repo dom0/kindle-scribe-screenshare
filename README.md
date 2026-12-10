@@ -25,7 +25,10 @@ any other, which turns the Kindle into a whiteboard.
   session, so no port is opened on the Kindle and nothing is installed
   permanently. Closing the app stops the daemon. The daemon also exits on its
   own if the PC goes silent for 10 seconds.
-- **The viewer** is a native window (egui/eframe). It follows rotation
+- **The viewer** is a native window (egui/eframe) in the style of COSMIC.
+  It takes the desktop's theme and follows it while open: on COSMIC from
+  its theme files, on other desktops from the desktop portal (light or
+  dark, accent colour). It follows rotation
   (portrait, upside down, landscape), shows a red pointer where the pen
   hovers, reconnects by itself when the Kindle wakes from standby, and has a
   canvas-only fullscreen mode. Next to the connection status it shows the

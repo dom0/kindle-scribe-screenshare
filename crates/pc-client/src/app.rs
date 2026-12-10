@@ -14,6 +14,7 @@ use eframe::egui::{
 
 use crate::canvas::{Canvas, DirtyRect, Pointer};
 use crate::config;
+use crate::desktop::Current;
 use crate::connection::{self, Connection, Shared, Status};
 use crate::hud::{Hud, draw_hud, hud_lines};
 use crate::layout::{Crop, place, source_to_window};
@@ -21,7 +22,6 @@ use crate::menu::{battery_badge, paint_battery, status_badge};
 use crate::settings::{FormAction, SettingsForm, SettingsWindow, settings_viewport_id, show_settings};
 use crate::target::{Source, Startup, startup};
 
-const BACKGROUND: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
 const OVERLAY: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 190);
 const POINTER_FILL: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
 const POINTER_RADIUS: f32 = 4.5;
@@ -119,12 +119,17 @@ impl AppSetup {
     }
 }
 
+/// The Info window's viewport.
+pub fn info_viewport_id() -> ViewportId {
+    ViewportId::from_hash_of("info")
+}
+
 /// The Info window, deferred like the settings (see `show_settings`); sets
 /// `closed` for the main window's next frame.
 pub fn show_info(ctx: &egui::Context, closed: &Arc<AtomicBool>, config_file: PathBuf) {
     let closed = Arc::clone(closed);
     let builder = ViewportBuilder::default().with_title("Informazioni").with_inner_size([400.0, 220.0]);
-    ctx.show_viewport_deferred(ViewportId::from_hash_of("info"), builder, move |ui, _| {
+    ctx.show_viewport_deferred(info_viewport_id(), builder, move |ui, _| {
         let (close, _) = info_contents(ui, &config_file);
         if close || ui.ctx().input(|i| i.viewport().close_requested()) {
             closed.store(true, Ordering::SeqCst);
@@ -180,10 +185,12 @@ pub struct ViewerApp {
     settings: Option<Arc<Mutex<SettingsWindow>>>,
     /// Open Info window; the flag is set when it asks to close.
     info: Option<Arc<AtomicBool>>,
+    /// The desktop's look, followed while the window is open.
+    look: Current,
 }
 
 impl ViewerApp {
-    pub fn new(ctx: &egui::Context, setup: AppSetup) -> ViewerApp {
+    pub fn new(ctx: &egui::Context, setup: AppSetup, look: Current) -> ViewerApp {
         let shared = Shared { canvas: Canvas::new(), status: Status::Connecting, last_error: None, hud: Hud::default() };
         let mut app = ViewerApp {
             shared: Arc::new(Mutex::new(shared)),
@@ -196,6 +203,7 @@ impl ViewerApp {
             notice: None,
             settings: None,
             info: None,
+            look,
         };
         app.connect();
         app
@@ -431,6 +439,10 @@ impl ViewerApp {
 impl eframe::App for ViewerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // The secondary windows open: a new look must reach them too.
+        let windows = [(self.settings.is_some(), settings_viewport_id()), (self.info.is_some(), info_viewport_id())];
+        let open: Vec<ViewportId> = windows.into_iter().filter_map(|(open, id)| open.then_some(id)).collect();
+        self.look.update(&ctx, &open);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         if ctx.input(|i| i.key_pressed(Key::F11)) {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!fullscreen));
@@ -461,7 +473,7 @@ impl eframe::App for ViewerApp {
             self.menu_bar(ui, &status, battery);
         }
         let area = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(area, 0.0, BACKGROUND);
+        ui.painter().rect_filled(area, 0.0, self.look.look.theme.container);
         let placement = place(size[0], size[1], self.setup.crop, rotation, area);
         if let (Some(texture), Some(p)) = (&self.texture, &placement) {
             let mut mesh = Mesh::with_texture(texture.id());
@@ -607,7 +619,7 @@ mod tests {
     fn info_window_repaints_on_its_own() {
         let ctx = egui::Context::default();
         let closed = Arc::new(AtomicBool::new(false));
-        let id = ViewportId::from_hash_of("info");
+        let id = info_viewport_id();
         let child = crate::settings::tests::child_viewport(&ctx, id, |ui| show_info(ui.ctx(), &closed, PathBuf::from("/c/config.toml")));
         assert!(child.class == egui::ViewportClass::Deferred, "info window drawn inside the main window's frame");
         crate::settings::tests::close_child(&ctx, id, &child);

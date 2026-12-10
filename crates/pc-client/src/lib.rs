@@ -16,3 +16,4 @@ pub mod settings;
 pub mod theme;
 pub mod icons;
 pub mod widgets;
+pub mod desktop;

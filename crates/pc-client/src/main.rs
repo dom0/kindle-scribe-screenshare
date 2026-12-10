@@ -6,6 +6,7 @@ use clap::{ArgGroup, Parser};
 
 use pc_client::app::{AppSetup, ViewerApp, native_options};
 use pc_client::config::{DEFAULT_PORT, config_dir_from};
+use pc_client::desktop::{self, Current};
 use pc_client::kindle::KindleTarget;
 use pc_client::layout::{Crop, parse_crop};
 use pc_client::target::Source;
@@ -72,7 +73,14 @@ fn main() -> ExitCode {
     let result = eframe::run_native(
         "Kindle Scribe",
         native_options(),
-        Box::new(move |cc| Ok(Box::new(ViewerApp::new(&cc.egui_ctx, setup)))),
+        Box::new(move |cc| {
+            // The desktop's look, followed while the window is open.
+            let desktop = env::var("XDG_CURRENT_DESKTOP").ok();
+            let (look, looks) = desktop::start(cc.egui_ctx.clone(), desktop.as_deref());
+            egui_extras::install_image_loaders(&cc.egui_ctx);
+            let look = Current::new(&cc.egui_ctx, look, Some(looks));
+            Ok(Box::new(ViewerApp::new(&cc.egui_ctx, setup, look)))
+        }),
     );
     match result {
         Ok(()) => ExitCode::SUCCESS,
