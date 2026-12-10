@@ -17,12 +17,14 @@ use crate::config;
 use crate::desktop::Current;
 use crate::connection::{self, Connection, Shared, Status};
 use crate::hud::{Hud, draw_hud, hud_lines};
+use crate::icons::Icon;
 use crate::layout::{Crop, place, source_to_window};
 use crate::menu::{Bar, BarAction, bar, battery_badge, status_badge};
 use crate::settings::{FormAction, SettingsForm, SettingsWindow, settings_viewport_id, show_settings};
 use crate::target::{Source, Startup, startup};
 
-const OVERLAY: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 190);
+/// The warning icon's size in the status box.
+const WARNING: f32 = 16.0;
 const POINTER_FILL: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
 const POINTER_RADIUS: f32 = 4.5;
 /// A pointer not refreshed for this long is hidden (no "ghost" dot).
@@ -48,6 +50,11 @@ pub fn toggle_hud(shared: &Mutex<Shared>) {
 pub fn overlay_origin(area: egui::Rect, hud: Option<egui::Rect>) -> egui::Pos2 {
     let top = hud.map_or(area.top(), |h| h.bottom());
     egui::pos2(area.left() + 12.0, top + 12.0)
+}
+
+/// Whether the status box carries the warning icon: only while disconnected.
+pub fn overlay_warns(status: &Status) -> bool {
+    matches!(status, Status::Disconnected { .. })
 }
 
 /// Overlay text for `status`: main line and optional detail; `None` when connected.
@@ -384,18 +391,26 @@ impl ViewerApp {
         let Some((main, detail)) = lines else {
             return;
         };
+        let (theme, icons) = (&self.look.look.theme, &self.look.look.icons);
         let painter = ui.painter();
         let origin = overlay_origin(area, hud);
-        let main = painter.layout_no_wrap(main, FontId::proportional(18.0), Color32::WHITE);
-        let detail = detail.map(|d| painter.layout_no_wrap(d, FontId::proportional(13.0), Color32::LIGHT_GRAY));
-        let width = main.size().x.max(detail.as_ref().map_or(0.0, |d| d.size().x));
-        let height = main.size().y + detail.as_ref().map_or(0.0, |d| d.size().y + 4.0);
-        let bg = egui::Rect::from_min_size(origin, egui::vec2(width, height)).expand(8.0);
-        painter.rect_filled(bg, 6.0, OVERLAY);
+        let icon = if overlay_warns(status) { icons.image(Icon::Warning, theme.destructive, WARNING) } else { None };
+        let indent = if icon.is_some() { WARNING + 10.0 } else { 0.0 };
+        let semibold = egui::FontFamily::Name("semibold".into());
+        let main = painter.layout_no_wrap(main, FontId::new(14.0, semibold), theme.text);
+        let detail = detail.map(|d| painter.layout_no_wrap(d, FontId::proportional(12.0), theme.icon_button.on));
+        let width = indent + main.size().x.max(detail.as_ref().map_or(0.0, |d| d.size().x));
+        let height = main.size().y + detail.as_ref().map_or(0.0, |d| d.size().y + 2.0);
+        let bg = egui::Rect::from_min_size(origin, egui::vec2(width, height)).expand2(egui::vec2(12.0, 10.0));
+        painter.rect_filled(bg, theme.radius, theme.raised);
         let main_height = main.size().y;
-        painter.galley(origin, main, Color32::WHITE);
+        if let Some(icon) = icon {
+            let at = origin + egui::vec2(0.0, (main_height - WARNING) / 2.0);
+            icon.paint_at(ui, egui::Rect::from_min_size(at, egui::vec2(WARNING, WARNING)));
+        }
+        painter.galley(origin + egui::vec2(indent, 0.0), main, theme.text);
         if let Some(detail) = detail {
-            painter.galley(origin + egui::vec2(0.0, main_height + 4.0), detail, Color32::LIGHT_GRAY);
+            painter.galley(origin + egui::vec2(indent, main_height + 2.0), detail, theme.icon_button.on);
         }
     }
 }
@@ -556,6 +571,14 @@ mod tests {
         assert_eq!(visible_pointer(fresh, &Status::Connected, now + Duration::from_millis(600)), None);
         assert_eq!(visible_pointer(fresh, &Status::Connecting, now), None);
         assert_eq!(visible_pointer(None, &Status::Connected, now), None);
+    }
+
+    #[test]
+    fn the_warning_shows_only_while_disconnected() {
+        let now = Instant::now();
+        assert!(overlay_warns(&Status::Disconnected { retry_at: now, reason: String::new() }));
+        assert!(!overlay_warns(&Status::Connecting));
+        assert!(!overlay_warns(&Status::Connected));
     }
 
     #[test]
