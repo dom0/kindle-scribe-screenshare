@@ -25,7 +25,10 @@ any other, which turns the Kindle into a whiteboard.
   session, so no port is opened on the Kindle and nothing is installed
   permanently. Closing the app stops the daemon. The daemon also exits on its
   own if the PC goes silent for 10 seconds.
-- **The viewer** is a native window (egui/eframe). It follows rotation
+- **The viewer** is a native window (egui/eframe) in the style of COSMIC.
+  It takes the desktop's theme and follows it while open: on COSMIC from
+  its theme files, on other desktops from the desktop portal (light or
+  dark, accent colour). It follows rotation
   (portrait, upside down, landscape), shows a red pointer where the pen
   hovers, reconnects by itself when the Kindle wakes from standby, and has a
   canvas-only fullscreen mode. Next to the connection status it shows the
@@ -104,7 +107,7 @@ Installed files:
    may need to do this after every reboot.
 2. Open **Kindle Scribe** from the application menu, or run
    `kindle-screenshare`. On the first start the settings window
-   (**Kindle → Impostazioni…**) opens. Enter:
+   (**☰ → Impostazioni…**, top right) opens. Enter:
    - the Kindle's address;
    - the port (default 2022);
    - optionally a private key (empty: the ssh agent and the default keys).
@@ -117,17 +120,17 @@ Installed files:
    **F12** toggles the diagnostic HUD. It is off at every start; while it is
    on, the other people in the call see it too.
 
-The right end of the menu bar shows the connection status and, while
-connected, the Kindle's battery charge. The menu bar is part of the window
-you share, so the other people in the call see them too; fullscreen hides
-it.
+The bar at the top, from the left:
+- **Connetti / Disconnetti** (connect / disconnect); Connetti is in the
+  accent colour;
+- **Schermo intero** (fullscreen, also F11) and **HUD diagnostico**
+  (diagnostic HUD, also F12; the button stays pressed while it is on);
+- on the right, the connection status and, while connected, the Kindle's
+  battery charge;
+- **☰:** Impostazioni… (settings) and Informazioni (about).
 
-Menus:
-- **Kindle:** Connetti / Disconnetti (connect / disconnect), Impostazioni…
-  (settings);
-- **Vista:** Schermo intero (fullscreen), HUD diagnostico (diagnostic HUD,
-  also F12);
-- **Aiuto:** Informazioni (about).
+The bar is part of the window you share, so the other people in the call see
+it too; fullscreen hides it.
 
 On COSMIC, after the first install the icon may only appear after a new login
 or after `pkill -u $USER -x cosmic-launcher` (and `cosmic-panel` for the

@@ -13,3 +13,7 @@ pub mod target;
 pub mod menu;
 pub mod hud;
 pub mod settings;
+pub mod theme;
+pub mod icons;
+pub mod widgets;
+pub mod desktop;

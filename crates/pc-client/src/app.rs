@@ -14,15 +14,17 @@ use eframe::egui::{
 
 use crate::canvas::{Canvas, DirtyRect, Pointer};
 use crate::config;
+use crate::desktop::Current;
 use crate::connection::{self, Connection, Shared, Status};
 use crate::hud::{Hud, draw_hud, hud_lines};
+use crate::icons::Icon;
 use crate::layout::{Crop, place, source_to_window};
-use crate::menu::{battery_badge, paint_battery, status_badge};
+use crate::menu::{Bar, BarAction, bar, battery_badge, status_badge};
 use crate::settings::{FormAction, SettingsForm, SettingsWindow, settings_viewport_id, show_settings};
 use crate::target::{Source, Startup, startup};
 
-const BACKGROUND: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
-const OVERLAY: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 190);
+/// The warning icon's size in the status box.
+const WARNING: f32 = 16.0;
 const POINTER_FILL: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
 const POINTER_RADIUS: f32 = 4.5;
 /// A pointer not refreshed for this long is hidden (no "ghost" dot).
@@ -37,7 +39,7 @@ pub fn visible_pointer(pointer: Option<Pointer>, status: &Status, now: Instant) 
     (now.saturating_duration_since(p.at) <= POINTER_TTL).then_some((p.x, p.y))
 }
 
-/// Shows or hides the HUD (F12 and Vista → HUD diagnostico).
+/// Shows or hides the HUD (F12 and the bar's HUD button).
 pub fn toggle_hud(shared: &Mutex<Shared>) {
     let hud = &mut shared.lock().unwrap().hud;
     hud.visible = !hud.visible;
@@ -48,6 +50,11 @@ pub fn toggle_hud(shared: &Mutex<Shared>) {
 pub fn overlay_origin(area: egui::Rect, hud: Option<egui::Rect>) -> egui::Pos2 {
     let top = hud.map_or(area.top(), |h| h.bottom());
     egui::pos2(area.left() + 12.0, top + 12.0)
+}
+
+/// Whether the status box carries the warning icon: only while disconnected.
+pub fn overlay_warns(status: &Status) -> bool {
+    matches!(status, Status::Disconnected { .. })
 }
 
 /// Overlay text for `status`: main line and optional detail; `None` when connected.
@@ -119,12 +126,20 @@ impl AppSetup {
     }
 }
 
+/// The Info window's size: room for its lines in the desktop's font, which may be taller than egui's.
+pub const INFO_SIZE: [f32; 2] = [400.0, 260.0];
+
+/// The Info window's viewport.
+pub fn info_viewport_id() -> ViewportId {
+    ViewportId::from_hash_of("info")
+}
+
 /// The Info window, deferred like the settings (see `show_settings`); sets
 /// `closed` for the main window's next frame.
 pub fn show_info(ctx: &egui::Context, closed: &Arc<AtomicBool>, config_file: PathBuf) {
     let closed = Arc::clone(closed);
-    let builder = ViewportBuilder::default().with_title("Informazioni").with_inner_size([400.0, 220.0]);
-    ctx.show_viewport_deferred(ViewportId::from_hash_of("info"), builder, move |ui, _| {
+    let builder = ViewportBuilder::default().with_title("Informazioni").with_inner_size(INFO_SIZE);
+    ctx.show_viewport_deferred(info_viewport_id(), builder, move |ui, _| {
         let (close, _) = info_contents(ui, &config_file);
         if close || ui.ctx().input(|i| i.viewport().close_requested()) {
             closed.store(true, Ordering::SeqCst);
@@ -161,9 +176,9 @@ pub fn info_contents(ui: &mut egui::Ui, config_file: &Path) -> (bool, egui::Rect
 /// Canvas notice while the settings are missing or broken.
 pub fn settings_notice(invalid: bool) -> &'static str {
     if invalid {
-        "impostazioni non valide: correggile in Kindle → Impostazioni"
+        "impostazioni non valide: correggile nelle Impostazioni, dal menu in alto a destra"
     } else {
-        "nessun Kindle configurato: apri Kindle → Impostazioni"
+        "nessun Kindle configurato: apri le Impostazioni dal menu in alto a destra"
     }
 }
 
@@ -180,10 +195,12 @@ pub struct ViewerApp {
     settings: Option<Arc<Mutex<SettingsWindow>>>,
     /// Open Info window; the flag is set when it asks to close.
     info: Option<Arc<AtomicBool>>,
+    /// The desktop's look, followed while the window is open.
+    look: Current,
 }
 
 impl ViewerApp {
-    pub fn new(ctx: &egui::Context, setup: AppSetup) -> ViewerApp {
+    pub fn new(ctx: &egui::Context, setup: AppSetup, look: Current) -> ViewerApp {
         let shared = Shared { canvas: Canvas::new(), status: Status::Connecting, last_error: None, hud: Hud::default() };
         let mut app = ViewerApp {
             shared: Arc::new(Mutex::new(shared)),
@@ -196,6 +213,7 @@ impl ViewerApp {
             notice: None,
             settings: None,
             info: None,
+            look,
         };
         app.connect();
         app
@@ -283,61 +301,25 @@ impl ViewerApp {
         }
     }
 
-    fn menu_bar(&mut self, ui: &mut egui::Ui, status: &Status, battery: Option<protocol::Battery>) {
-        let enabled = self.settings.is_none();
-        let connected = self.connection.is_some() && !self.manual_disconnect;
-        egui::Panel::top("menu_bar").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.add_enabled_ui(enabled, |ui| {
-                    ui.menu_button("Kindle", |ui| {
-                        if connected {
-                            if ui.button("Disconnetti").clicked() {
-                                self.disconnect();
-                                ui.close();
-                            }
-                        } else if ui.button("Connetti").clicked() {
-                            self.connect();
-                            ui.close();
-                        }
-                        if ui.button("Impostazioni…").clicked() {
-                            self.open_settings(None);
-                            ui.close();
-                        }
-                    });
-                    ui.menu_button("Vista", |ui| {
-                        if ui.button("Schermo intero").clicked() {
-                            ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(true));
-                            ui.close();
-                        }
-                        let mut hud = self.shared.lock().unwrap().hud.visible;
-                        if ui.checkbox(&mut hud, "HUD diagnostico (F12)").clicked() {
-                            toggle_hud(&self.shared);
-                            ui.close();
-                        }
-                    });
-                    ui.menu_button("Aiuto", |ui| {
-                        if ui.button("Informazioni").clicked() {
-                            self.info = Some(Arc::new(AtomicBool::new(false)));
-                            ui.close();
-                        }
-                    });
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Right to left: the battery ends up right of the status.
-                    if let Some(badge) = battery_badge(status, self.manual_disconnect, battery) {
-                        let color = badge.color.unwrap_or_else(|| ui.visuals().text_color());
-                        ui.label(egui::RichText::new(badge.text).color(color));
-                        let (icon, _) = ui.allocate_exact_size(egui::vec2(20.0, 10.0), egui::Sense::hover());
-                        paint_battery(ui.painter(), icon, badge.percent, color);
-                        ui.add_space(4.0);
-                    }
-                    let (text, color) = status_badge(status, self.manual_disconnect);
-                    ui.label(text);
-                    let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 5.0, color);
-                });
-            });
-        });
+    /// The bar at the top, and what its buttons do.
+    fn top_bar(&mut self, ui: &mut egui::Ui, status: &Status, battery: Option<protocol::Battery>) {
+        let shown = Bar {
+            connected: self.connection.is_some() && !self.manual_disconnect,
+            hud: self.shared.lock().unwrap().hud.visible,
+            enabled: self.settings.is_none(),
+            status: status_badge(status, self.manual_disconnect),
+            battery: battery_badge(status, self.manual_disconnect, battery),
+        };
+        let (pressed, _) = bar(ui, &self.look.look.theme, &self.look.look.icons, &shown);
+        match pressed {
+            Some(BarAction::Connect) => self.connect(),
+            Some(BarAction::Disconnect) => self.disconnect(),
+            Some(BarAction::Fullscreen) => ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(true)),
+            Some(BarAction::Hud) => toggle_hud(&self.shared),
+            Some(BarAction::Settings) => self.open_settings(None),
+            Some(BarAction::Info) => self.info = Some(Arc::new(AtomicBool::new(false))),
+            None => {}
+        }
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
@@ -412,18 +394,26 @@ impl ViewerApp {
         let Some((main, detail)) = lines else {
             return;
         };
+        let (theme, icons) = (&self.look.look.theme, &self.look.look.icons);
         let painter = ui.painter();
         let origin = overlay_origin(area, hud);
-        let main = painter.layout_no_wrap(main, FontId::proportional(18.0), Color32::WHITE);
-        let detail = detail.map(|d| painter.layout_no_wrap(d, FontId::proportional(13.0), Color32::LIGHT_GRAY));
-        let width = main.size().x.max(detail.as_ref().map_or(0.0, |d| d.size().x));
-        let height = main.size().y + detail.as_ref().map_or(0.0, |d| d.size().y + 4.0);
-        let bg = egui::Rect::from_min_size(origin, egui::vec2(width, height)).expand(8.0);
-        painter.rect_filled(bg, 6.0, OVERLAY);
+        let icon = if overlay_warns(status) { icons.image(Icon::Warning, theme.destructive, WARNING) } else { None };
+        let indent = if icon.is_some() { WARNING + 10.0 } else { 0.0 };
+        let semibold = egui::FontFamily::Name("semibold".into());
+        let main = painter.layout_no_wrap(main, FontId::new(14.0, semibold), theme.text);
+        let detail = detail.map(|d| painter.layout_no_wrap(d, FontId::proportional(12.0), theme.icon_button.on));
+        let width = indent + main.size().x.max(detail.as_ref().map_or(0.0, |d| d.size().x));
+        let height = main.size().y + detail.as_ref().map_or(0.0, |d| d.size().y + 2.0);
+        let bg = egui::Rect::from_min_size(origin, egui::vec2(width, height)).expand2(egui::vec2(12.0, 10.0));
+        painter.rect_filled(bg, theme.radius, theme.raised);
         let main_height = main.size().y;
-        painter.galley(origin, main, Color32::WHITE);
+        if let Some(icon) = icon {
+            let at = origin + egui::vec2(0.0, (main_height - WARNING) / 2.0);
+            icon.paint_at(ui, egui::Rect::from_min_size(at, egui::vec2(WARNING, WARNING)));
+        }
+        painter.galley(origin + egui::vec2(indent, 0.0), main, theme.text);
         if let Some(detail) = detail {
-            painter.galley(origin + egui::vec2(0.0, main_height + 4.0), detail, Color32::LIGHT_GRAY);
+            painter.galley(origin + egui::vec2(indent, main_height + 2.0), detail, theme.icon_button.on);
         }
     }
 }
@@ -431,6 +421,10 @@ impl ViewerApp {
 impl eframe::App for ViewerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // The secondary windows open: a new look must reach them too.
+        let windows = [(self.settings.is_some(), settings_viewport_id()), (self.info.is_some(), info_viewport_id())];
+        let open: Vec<ViewportId> = windows.into_iter().filter_map(|(open, id)| open.then_some(id)).collect();
+        self.look.update(&ctx, &open);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         if ctx.input(|i| i.key_pressed(Key::F11)) {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!fullscreen));
@@ -456,12 +450,12 @@ impl eframe::App for ViewerApp {
             Upload::Nothing => {}
         }
 
-        // Full screen shows the canvas alone: no menu bar.
+        // Full screen shows the canvas alone: no bar.
         if !fullscreen {
-            self.menu_bar(ui, &status, battery);
+            self.top_bar(ui, &status, battery);
         }
         let area = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(area, 0.0, BACKGROUND);
+        ui.painter().rect_filled(area, 0.0, self.look.look.theme.container);
         let placement = place(size[0], size[1], self.setup.crop, rotation, area);
         if let (Some(texture), Some(p)) = (&self.texture, &placement) {
             let mut mesh = Mesh::with_texture(texture.id());
@@ -583,9 +577,47 @@ mod tests {
     }
 
     #[test]
+    fn info_fits_with_the_desktop_fonts() {
+        // The last line stays above the Chiudi bar with COSMIC's usual fonts, where the system has them.
+        for font in [None, Some("Open Sans"), Some("Noto Sans"), Some("DejaVu Sans"), Some("sans-serif")] {
+            let theme = crate::theme::Theme { font: font.map(String::from), ..crate::theme::Theme::fallback(true) };
+            let ctx = egui::Context::default();
+            theme.apply(&ctx, None);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::from(INFO_SIZE));
+            let file = Path::new("/home/utente/.config/kindle-screenshare/config.toml");
+            let (mut button, mut last) = (egui::Rect::NOTHING, None);
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| button = info_contents(ui, file).1);
+                output.textures_delta.clear();
+                last = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Impostazioni:") => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                });
+            }
+            let last = last.expect("last line not drawn");
+            // The bar holding Chiudi starts 8 points above the button.
+            assert!(last.bottom() <= button.top() - 8.0, "{font:?}: last line {last:?}, button {button:?}");
+        }
+    }
+
+    #[test]
+    fn the_warning_shows_only_while_disconnected() {
+        let now = Instant::now();
+        assert!(overlay_warns(&Status::Disconnected { retry_at: now, reason: String::new() }));
+        assert!(!overlay_warns(&Status::Connecting));
+        assert!(!overlay_warns(&Status::Connected));
+    }
+
+    #[test]
     fn invalid_config_has_its_own_notice() {
-        assert_eq!(settings_notice(false), "nessun Kindle configurato: apri Kindle → Impostazioni");
-        assert_eq!(settings_notice(true), "impostazioni non valide: correggile in Kindle → Impostazioni");
+        assert_eq!(settings_notice(false), "nessun Kindle configurato: apri le Impostazioni dal menu in alto a destra");
+        assert_eq!(
+            settings_notice(true),
+            "impostazioni non valide: correggile nelle Impostazioni, dal menu in alto a destra"
+        );
     }
 
     #[test]
@@ -607,7 +639,7 @@ mod tests {
     fn info_window_repaints_on_its_own() {
         let ctx = egui::Context::default();
         let closed = Arc::new(AtomicBool::new(false));
-        let id = ViewportId::from_hash_of("info");
+        let id = info_viewport_id();
         let child = crate::settings::tests::child_viewport(&ctx, id, |ui| show_info(ui.ctx(), &closed, PathBuf::from("/c/config.toml")));
         assert!(child.class == egui::ViewportClass::Deferred, "info window drawn inside the main window's frame");
         crate::settings::tests::close_child(&ctx, id, &child);
