@@ -2,8 +2,10 @@
 
 *Design — 10 dicembre 2026. È il porting della finestra fatta in `../kindle-scribe-annotator`: spec
 `docs/superpowers/specs/2026-12-10-finestra-cosmic-design.md` di quel progetto (variante B dello studio su Claude
-Design, e la sezione «Il tema che cambia, e gli altri desktop»). Le scelte fatte da Claude, non dall'utente, sono
-segnate **[scelta di Claude]**.*
+Design, e la sezione «Il tema che cambia, e gli altri desktop»). La bozza di questa finestra è su Claude Design, tela
+«Screenshare in stile COSMIC»: Connesso, Riconnessione, Disconnesso a mano col menu aperto (tema chiaro), HUD acceso;
+l'utente l'ha approvata («mi piace moltissimo»). Le scelte fatte da Claude, non dall'utente, sono segnate **[scelta di
+Claude]**.*
 
 ## Perché
 
