@@ -7,7 +7,9 @@ publish.workspace = true
 [dependencies]
 clap = { version = "4.6.7", features = ["derive"] }
 eframe = { version = "0.38", features = ["glow"] }
+egui_extras = { version = "0.38", default-features = false, features = ["svg"] }
 libc = "0.2.191"
 protocol = { version = "0.1.0", path = "../protocol" }
+ron = "0.12"
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.1.8"
